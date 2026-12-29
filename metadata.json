@@ -1,0 +1,6 @@
+{
+  "name": "智键输入法",
+  "description": "一款专注极速打字体验的智能输入法，内置 AI 实时纠错、语义联想补全、防误触键盘引擎及可启用的系统级 Android 输入法服务。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
