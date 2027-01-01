@@ -358,6 +358,20 @@ class ZhiJianInputMethodService : InputMethodService() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            // The system IME window does not automatically add navigation-bar
+            // padding to a ComposeView. Keep the keyboard content clear of the
+            // gesture/navigation area in both portrait and landscape.
+            ViewCompat.setOnApplyWindowInsetsListener(this) { target, windowInsets ->
+                val navBars = windowInsets.getInsets(WindowInsetsCompat.Type.navigationBars())
+                target.setPadding(
+                    dp(2f) + navBars.left,
+                    dp(4f),
+                    dp(2f) + navBars.right,
+                    dp(8f) + navBars.bottom,
+                )
+                windowInsets
+            }
+            ViewCompat.requestApplyInsets(this)
             setContent {
                 ZhiJianTheme(themeMode = prefsManager.readThemeMode()) {
                     TactileComposeKeyboard(
