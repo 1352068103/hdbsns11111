@@ -133,7 +133,7 @@ fun TactileComposeKeyboard(
     val trayVertPad = if (isCompactHeight) 3.dp else 5.dp
     val rowGap = if (isCompactHeight) 3.dp else 6.dp
     val isSymbolLayout = layoutMode == KeyboardLayoutMode.SYMBOLS
-    val rowCount = if (isSymbolLayout) 2 else if (layoutMode == KeyboardLayoutMode.QWERTY && prefs.showNumberRow) 5 else 4
+    val rowCount = if (isSymbolLayout) 3 else if (layoutMode == KeyboardLayoutMode.QWERTY && prefs.showNumberRow) 5 else 4
     val desiredBaseKeyHeight = (50f * prefs.keyHeightScale).dp
     val budgetPerRow = if (maxKeyboardHeight != null) {
         val symbolCategoryHeight = if (isSymbolLayout) 28.dp else 0.dp
