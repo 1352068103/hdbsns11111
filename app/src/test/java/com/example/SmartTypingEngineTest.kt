@@ -30,6 +30,28 @@ class SmartTypingEngineTest {
     }
 
     @Test
+    fun builtInInitialsProduceChineseCandidatesForShortInput() {
+        val cases = mapOf(
+            "nhm" to "你好吗",
+            "srf" to "输入法",
+            "py" to "拼音",
+            "zd" to "真的",
+            "jt" to "今天",
+        )
+        for ((input, expected) in cases) {
+            val candidates = SmartTypingEngine.getChineseCandidates(input, emptyMap(), prefs)
+            assertTrue(
+                "Expected '$expected' among candidates for initials '$input'",
+                candidates.any { it.text == expected },
+            )
+            assertTrue(
+                "Initial input '$input' must not be marked as a typo",
+                candidates.none { it.isAutoFixed },
+            )
+        }
+    }
+
+    @Test
     fun fixedLexiconPinyinEntriesMatchAccurateSpelling() {
         assertEquals("太烦了", SmartTypingEngine.getChineseCandidates("taifanle", emptyMap(), prefs).first().text)
         assertEquals("麻烦你", SmartTypingEngine.getChineseCandidates("mafanni", emptyMap(), prefs).first().text)
