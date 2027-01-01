@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +59,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -89,6 +92,17 @@ fun NovelScreen(
 ) {
     val context = LocalContext.current
     val activeChapter = workspace.activeChapter
+    val bodyFocusRequester = remember { FocusRequester() }
+    val canvasInteractionSource = remember { MutableInteractionSource() }
+
+    var titleValue by remember(activeChapter.id) {
+        mutableStateOf(
+            TextFieldValue(
+                text = activeChapter.title,
+                selection = TextRange(activeChapter.title.length),
+            ),
+        )
+    }
 
     var bodyValue by remember(activeChapter.id) {
         mutableStateOf(
@@ -99,8 +113,14 @@ fun NovelScreen(
         )
     }
 
-    // Keep editor in sync when text is inserted externally (e.g., from AI Chat)
-    LaunchedEffect(activeChapter.body) {
+    // Keep editor in sync ONLY when chapter switches, resets, or external text is appended (e.g., AI Chat)
+    LaunchedEffect(activeChapter.id, workspace.syncVersion) {
+        if (activeChapter.title != titleValue.text) {
+            titleValue = TextFieldValue(
+                text = activeChapter.title,
+                selection = TextRange(activeChapter.title.length),
+            )
+        }
         if (activeChapter.body != bodyValue.text) {
             bodyValue = TextFieldValue(
                 text = activeChapter.body,
@@ -126,6 +146,7 @@ fun NovelScreen(
         val cursorPos = (start + snippet.length - cursorBack).coerceIn(0, nextText.length)
         bodyValue = TextFieldValue(text = nextText, selection = TextRange(cursorPos))
         onUpdateChapter(null, nextText)
+        runCatching { bodyFocusRequester.requestFocus() }
     }
 
     Column(
@@ -234,7 +255,7 @@ fun NovelScreen(
                 IconButton(
                     onClick = {
                         val full = buildString {
-                            if (activeChapter.title.isNotBlank()) appendLine(activeChapter.title)
+                            if (titleValue.text.isNotBlank()) appendLine(titleValue.text)
                             append(bodyValue.text)
                         }
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -256,8 +277,14 @@ fun NovelScreen(
 
         // Chapter title editor
         BasicTextField(
-            value = activeChapter.title,
-            onValueChange = { onUpdateChapter(it, null) },
+            value = titleValue,
+            onValueChange = { next ->
+                val textChanged = next.text != titleValue.text
+                titleValue = next
+                if (textChanged) {
+                    onUpdateChapter(next.text, null)
+                }
+            },
             singleLine = true,
             textStyle = MaterialTheme.typography.titleMedium.copy(
                 color = MaterialTheme.colorScheme.onBackground,
@@ -270,7 +297,7 @@ fun NovelScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
-                    if (activeChapter.title.isEmpty()) {
+                    if (titleValue.text.isEmpty()) {
                         Text(
                             text = "章节标题",
                             style = MaterialTheme.typography.titleMedium,
@@ -295,14 +322,21 @@ fun NovelScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .clickable(
+                    interactionSource = canvasInteractionSource,
+                    indication = null,
+                ) {
+                    runCatching { bodyFocusRequester.requestFocus() }
+                }
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         ) {
             BasicTextField(
                 value = bodyValue,
                 onValueChange = { next ->
+                    val textChanged = next.text != bodyValue.text
                     bodyValue = next
-                    if (next.text != activeChapter.body) {
+                    if (textChanged) {
                         onUpdateChapter(null, next.text)
                     }
                 },
@@ -326,6 +360,7 @@ fun NovelScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 240.dp)
+                    .focusRequester(bodyFocusRequester)
                     .testTag("novel_body_input"),
             )
         }
@@ -571,7 +606,16 @@ private fun CharacterShortcutsDialog(
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
-                                    IconButton(onClick = { onDelete(item.id) }) {
+                                    IconButton(
+                                        onClick = {
+                                            if (editId == item.id) {
+                                                editId = null
+                                                labelInput = ""
+                                                nameInput = ""
+                                            }
+                                            onDelete(item.id)
+                                        },
+                                    ) {
                                         Icon(
                                             imageVector = Icons.Filled.DeleteOutline,
                                             contentDescription = "删除",
@@ -614,7 +658,7 @@ private fun CharacterShortcutsDialog(
                                 nameInput = ""
                             }
                         },
-                        enabled = nameInput.isNotBlank(),
+                        enabled = labelInput.isNotBlank() || nameInput.isNotBlank(),
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(
@@ -703,7 +747,7 @@ private fun PunctuationShortcutsDialog(
                 OutlinedTextField(
                     value = symbolInput,
                     onValueChange = { symbolInput = it },
-                    label = { Text("要插入的符号（如：《》 / 【】）") },
+                    label = { Text("要插入的符号（如：【】 / ()）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )

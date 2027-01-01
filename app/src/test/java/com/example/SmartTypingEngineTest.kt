@@ -1,8 +1,10 @@
 package com.example
 
+import com.example.data.DomesticAiRepository
 import com.example.engine.SmartTypingEngine
 import com.example.engine.TypingPreferences
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -25,6 +27,16 @@ class SmartTypingEngineTest {
 
         val zinen = SmartTypingEngine.getChineseCandidates("zinen", emptyMap(), prefs)
         assertTrue(zinen.any { it.text == "智能" })
+    }
+
+    @Test
+    fun fixedLexiconPinyinEntriesMatchAccurateSpelling() {
+        assertEquals("太烦了", SmartTypingEngine.getChineseCandidates("taifanle", emptyMap(), prefs).first().text)
+        assertEquals("麻烦你", SmartTypingEngine.getChineseCandidates("mafanni", emptyMap(), prefs).first().text)
+        assertEquals("那边", SmartTypingEngine.getChineseCandidates("nabian", emptyMap(), prefs).first().text)
+        assertEquals("手速", SmartTypingEngine.getChineseCandidates("shousu", emptyMap(), prefs).first().text)
+        assertEquals("手术", SmartTypingEngine.getChineseCandidates("shoushu", emptyMap(), prefs).first().text)
+        assertEquals("可恶", SmartTypingEngine.getChineseCandidates("kewu", emptyMap(), prefs).first().text)
     }
 
     @Test
@@ -78,4 +90,357 @@ class SmartTypingEngineTest {
             )
         }
     }
+
+    @Test
+    fun aiRepositoryStripsThinkTagsAndExtractsJson() {
+        val raw = """
+            <think>
+            Let me analyze the sentence carefully.
+            </think>
+            Here is the result:
+            ```json
+            {"correctedText": "今天打字太快了", "hasChanges": true, "explanation": "修正同音字"}
+            ```
+        """.trimIndent()
+
+        val extracted = DomesticAiRepository.extractJsonCandidate(raw)
+        assertTrue(extracted.startsWith("{") && extracted.endsWith("}"))
+        assertTrue(extracted.contains("\"correctedText\": \"今天打字太快了\""))
+        assertFalse(extracted.contains("<think>"))
+
+        assertEquals(
+            "你好，这里是最终回复。",
+            DomesticAiRepository.stripThinkTags("<think>内部思考</think>\n你好，这里是最终回复。"),
+        )
+        assertTrue(DomesticAiRepository.isReasoningModel("deepseek-ai/DeepSeek-R1"))
+        assertTrue(DomesticAiRepository.isReasoningModel("Qwen/QwQ-32B"))
+        assertFalse(DomesticAiRepository.isReasoningModel("deepseek-ai/DeepSeek-V3"))
+    }
+
+    @Test
+    fun expandedMandarinSyllablesHaveAccurateCharactersWithoutWrongPronunciations() {
+        val han = SmartTypingEngine.getChineseCandidates("han", emptyMap(), prefs)
+        assertTrue(han.any { it.text == "汉" } && han.any { it.text == "寒" })
+        assertFalse("han must not suggest 看", han.any { it.text == "看" })
+        assertTrue(han.none { it.isAutoFixed })
+
+        val zhao = SmartTypingEngine.getChineseCandidates("zhao", emptyMap(), prefs)
+        assertTrue(zhao.any { it.text == "找" } && zhao.any { it.text == "照" })
+        assertFalse("zhao must not suggest 早", zhao.any { it.text == "早" })
+
+        val lve = SmartTypingEngine.getChineseCandidates("lve", emptyMap(), prefs)
+        assertTrue(lve.any { it.text == "略" })
+
+        val nve = SmartTypingEngine.getChineseCandidates("nve", emptyMap(), prefs)
+        assertTrue(nve.any { it.text == "虐" })
+    }
+
+    @Test
+    fun dpSegmentationAndApostropheWorkWithoutFalseTypos() {
+        val yishang = SmartTypingEngine.getChineseCandidates("yishang", emptyMap(), prefs)
+        assertEquals("以上", yishang.first().text)
+        assertTrue(yishang.none { it.isAutoFixed })
+
+        val shijie = SmartTypingEngine.getChineseCandidates("shijie", emptyMap(), prefs)
+        assertEquals("世界", shijie.first().text)
+        assertTrue(shijie.none { it.isAutoFixed })
+
+        val zhujue = SmartTypingEngine.getChineseCandidates("zhujue", emptyMap(), prefs)
+        assertEquals("主角", zhujue.first().text)
+        assertTrue(zhujue.none { it.isAutoFixed })
+
+        val xiake = SmartTypingEngine.getChineseCandidates("xiake", emptyMap(), prefs)
+        assertEquals("下课", xiake.first().text)
+        assertTrue("Valid Pinyin xiake must never trigger typo fix", xiake.none { it.isAutoFixed })
+
+        val xiangei = SmartTypingEngine.getChineseCandidates("xiangei", emptyMap(), prefs)
+        assertTrue(xiangei.any { it.text == "先给" || it.text == "现给" || it.text == "献给" })
+        assertTrue(xiangei.none { it.isAutoFixed })
+
+        val xian = SmartTypingEngine.getChineseCandidates("xian", emptyMap(), prefs)
+        assertTrue(xian.first().text in listOf("先", "现", "线", "显"))
+
+        val xiAn = SmartTypingEngine.getChineseCandidates("xi'an", emptyMap(), prefs)
+        assertEquals("西安", xiAn.first().text)
+        assertTrue(xiAn.none { it.isAutoFixed })
+    }
+
+    @Test
+    fun multiSyllableInputProducesStepByStepPartialPrefixCandidates() {
+        val candidates = SmartTypingEngine.getChineseCandidates("shijiehenmeihao", emptyMap(), prefs)
+        val phrasePrefix = candidates.firstOrNull { it.text == "世界" }
+        assertTrue("Expected partial phrase '世界' in candidates", phrasePrefix != null)
+        assertEquals(6, phrasePrefix?.consumedLength)
+
+        val singlePrefix = candidates.firstOrNull { it.text == "世" }
+        assertTrue("Expected first-syllable char '世' in candidates", singlePrefix != null)
+        assertEquals(3, singlePrefix?.consumedLength)
+
+        val fullSentence = candidates.firstOrNull { it.text == "世界很美好" }
+        assertTrue("Expected full sentence '世界很美好' in candidates", fullSentence != null)
+        assertEquals(0, fullSentence?.consumedLength)
+    }
+
+    @Test
+    fun bugFixesForMissedLetterShorthandNoiseCombosAndBoundaries() {
+        // Missed letter on partial-valid prefix: "niho" -> "你好"
+        val niho = SmartTypingEngine.getChineseCandidates("niho", emptyMap(), prefs)
+        assertTrue("Expected '你好' for missed-letter 'niho'", niho.any { it.text == "你好" && it.isAutoFixed })
+
+        // Shorthand initials should not get corrupted by unrelated neighbor typo noise
+        val srf = SmartTypingEngine.getChineseCandidates("srf", emptyMap(), prefs)
+        assertEquals("输入法", srf.first().text)
+        assertTrue("Shorthand 'srf' should not emit bogus auto-fix suggestions", srf.none { it.isAutoFixed })
+
+        // Multi-syllable exact phrase still keeps alternative char combos
+        val yishang = SmartTypingEngine.getChineseCandidates("yishang", emptyMap(), prefs)
+        assertEquals("以上", yishang.first().text)
+        assertTrue(
+            "Expected multi-syllable alternative combos alongside '以上'",
+            yishang.any { it.text.length == 2 && it.text != "以上" && it.consumedLength == 0 },
+        )
+
+        // Leading syllable boundary on "xinan" -> "西南" plus clean leading splits
+        val xinan = SmartTypingEngine.getChineseCandidates("xinan", emptyMap(), prefs)
+        assertEquals("西南", xinan.first().text)
+        assertTrue(xinan.any { it.text == "西" && it.consumedLength == 2 })
+    }
+
+    @Test
+    fun wordFrequencyTwoSelectionsPromoteToFirstAndBuzzwordsStayBehind() {
+        // Rule 1: 1 click on "市" moves it up without dethroning #1; 2 clicks puts "市" at #1
+        val onePick = mapOf("shi" to mapOf("市" to com.example.engine.WordFreqEntry(count = 1, lastUsedSeq = 10L)))
+        val shiAfterOne = SmartTypingEngine.getChineseCandidates("shi", emptyMap(), prefs, wordFrequencies = onePick)
+        assertEquals("是", shiAfterOne.first().text)
+        assertTrue(shiAfterOne.indexOfFirst { it.text == "市" } in 1..2)
+
+        val twoPicks = mapOf("shi" to mapOf("市" to com.example.engine.WordFreqEntry(count = 2, lastUsedSeq = 20L)))
+        val shiAfterTwo = SmartTypingEngine.getChineseCandidates("shi", emptyMap(), prefs, wordFrequencies = twoPicks)
+        assertEquals("市", shiAfterTwo.first().text)
+
+        // Rule 3: Everyday words & user common words must always outrank internet buzzwords
+        val defaultZhenxiang = SmartTypingEngine.getChineseCandidates("zhenxiang", emptyMap(), prefs)
+        val idxNormal = defaultZhenxiang.indexOfFirst { it.text == "真相" }
+        val idxBuzz = defaultZhenxiang.indexOfFirst { it.text == "真香" }
+        assertTrue("Expected 真相 before 真香", idxNormal in 0 until idxBuzz)
+
+        val tieFreq = mapOf(
+            "zhenxiang" to mapOf(
+                "真相" to com.example.engine.WordFreqEntry(count = 2, lastUsedSeq = 10L),
+                "真香" to com.example.engine.WordFreqEntry(count = 2, lastUsedSeq = 99L),
+            ),
+        )
+        val zhenxiangTie = SmartTypingEngine.getChineseCandidates("zhenxiang", emptyMap(), prefs, wordFrequencies = tieFreq)
+        assertEquals("真相", zhenxiangTie.first().text)
+
+        val moyuFreq = mapOf(
+            "moyu" to mapOf(
+                "魔域" to com.example.engine.WordFreqEntry(count = 2, lastUsedSeq = 30L),
+                "摸鱼" to com.example.engine.WordFreqEntry(count = 1, lastUsedSeq = 40L),
+            ),
+        )
+        val moyu = SmartTypingEngine.getChineseCandidates("moyu", emptyMap(), prefs, wordFrequencies = moyuFreq)
+        assertEquals("魔域", moyu.first().text)
+        assertTrue(moyu.indexOfFirst { it.text == "墨鱼" } < moyu.indexOfFirst { it.text == "摸鱼" })
+
+        // Swipe-up punctuation map
+        assertEquals("！", com.example.engine.KeySwipeSymbols.forKey("q", isChinese = true))
+        assertEquals("。", com.example.engine.KeySwipeSymbols.forKey("n", isChinese = true))
+        assertEquals("!", com.example.engine.KeySwipeSymbols.forKey("q", isChinese = false))
+    }
+
+    @Test
+    fun rimeDictParserAndImportedLexiconSupportShorthandAndDpSegmentation() {
+        val sampleRimeAndTxt = """
+            # Rime header
+            ---
+            name: test_custom
+            version: "1.0"
+            sort: by_weight
+            ...
+            你好世界	ni hao shi jie	1200
+            萧炎	xiao yan	1100
+            jk=接口联调
+            转身离开
+        """.trimIndent()
+
+        val parsed = com.example.engine.RimeDictParser.parse(sampleRimeAndTxt, sourceTag = "测试词库")
+        assertEquals(4, parsed.size)
+        val index = com.example.engine.ImportedLexiconIndex.fromEntries(parsed)
+
+        // Full pinyin lookup
+        val fullPy = SmartTypingEngine.getChineseCandidates(
+            rawBuffer = "nihaoshijie",
+            customShortcuts = emptyMap(),
+            prefs = prefs,
+            importedLexicon = index,
+        )
+        assertEquals("你好世界", fullPy.first().text)
+
+        // Shorthand initials lookup ("打首字母秒出") without bogus typo noise
+        val nhsj = SmartTypingEngine.getChineseCandidates(
+            rawBuffer = "nhsj",
+            customShortcuts = emptyMap(),
+            prefs = prefs,
+            importedLexicon = index,
+        )
+        assertEquals("你好世界", nhsj.first().text)
+        assertTrue(nhsj.none { it.isAutoFixed })
+
+        val xy = SmartTypingEngine.getChineseCandidates(
+            rawBuffer = "xy",
+            customShortcuts = emptyMap(),
+            prefs = prefs,
+            importedLexicon = index,
+        )
+        assertTrue(xy.any { it.text == "萧炎" })
+
+        val jk = SmartTypingEngine.getChineseCandidates(
+            rawBuffer = "jk",
+            customShortcuts = emptyMap(),
+            prefs = prefs,
+            importedLexicon = index,
+        )
+        assertTrue(jk.any { it.text == "接口联调" })
+
+        // DP sentence segmentation combines imported character name + plain Chinese word
+        val sentence = SmartTypingEngine.getChineseCandidates(
+            rawBuffer = "xiaoyanzhuanshenlikai",
+            customShortcuts = emptyMap(),
+            prefs = prefs,
+            importedLexicon = index,
+        )
+        assertEquals("萧炎转身离开", sentence.first().text)
+
+        // Export back to valid Rime YAML
+        val exported = com.example.engine.RimeDictParser.toRimeYaml(parsed, "test_export")
+        assertTrue(exported.contains("name: test_export"))
+        assertTrue(exported.contains("你好世界\tnihaoshijie\t1200"))
+    }
+
+    @Test
+    fun rimeIceStreamingParserRetainsTopWeightedEntriesAndMirrorsAreValid() {
+        val raw = """
+            # Rime dictionary
+            ---
+            name: base
+            version: "2026-01-01"
+            sort: by_weight
+            ...
+            阿门	a men	10
+            安稳	an wen	20
+            最棒	zui bang	9000
+            中国	zhong guo	12000
+        """.trimIndent()
+
+        // Cap maxEntries = 2 -> min-heap streaming must keep top-2 weighted entries ("中国", "最棒") from the tail
+        val topTwo = raw.reader().buffered().use { reader ->
+            com.example.engine.RimeDictParser.parseReader(
+                reader = reader,
+                sourceTag = "雾凇基础",
+                maxEntries = 2,
+            )
+        }
+        assertEquals(listOf("中国", "最棒"), topTwo.map { it.word })
+
+        val mirrors = com.example.data.RimeIceSyncRepository.mirrorUrlsFor("cn_dicts/base.dict.yaml")
+        assertTrue(mirrors.any { it.second.contains("cdn.jsdelivr.net/gh/iDvel/rime-ice@main/cn_dicts/base.dict.yaml") })
+        assertTrue(mirrors.any { it.second.contains("raw.githubusercontent.com/iDvel/rime-ice/main/cn_dicts/base.dict.yaml") })
+
+        // Verify 8105 rare single chars do not override core top char "是" under "shi"
+        val rimeChars = com.example.engine.RimeDictParser.parse("邿\tshi\t99999\n事实\tshi shi\t50000", "雾凇8105")
+        val idx = com.example.engine.ImportedLexiconIndex.fromEntries(rimeChars)
+        val shiCands = SmartTypingEngine.getChineseCandidates("shi", emptyMap(), prefs, importedLexicon = idx)
+        assertEquals("是", shiCands.first().text)
+        assertTrue(shiCands.any { it.text == "邿" })
+    }
+
+    @Test
+    fun userDbTuningSuppressAndPinRulesWorkAcrossFullAndShorthand() {
+        val suppressedMap = mapOf(
+            "zhenxiang" to mapOf(
+                "真香" to com.example.engine.WordFreqEntry(
+                    count = com.example.engine.WordFreqEntry.SUPPRESSED_COUNT,
+                    lastUsedSeq = 50L,
+                ),
+            ),
+            "shi" to mapOf(
+                "世" to com.example.engine.WordFreqEntry(count = 5, lastUsedSeq = 60L),
+            ),
+        )
+
+        val fullCands = SmartTypingEngine.getChineseCandidates(
+            rawBuffer = "zhenxiang",
+            customShortcuts = emptyMap(),
+            prefs = prefs,
+            wordFrequencies = suppressedMap,
+        )
+        assertFalse("Suppressed word '真香' must be hidden", fullCands.any { it.text == "真香" })
+
+        val rimeIdx = com.example.engine.ImportedLexiconIndex.fromEntries(
+            com.example.engine.RimeDictParser.parse("真香\tzhen xiang\t1000", "热词"),
+        )
+        val shortCands = SmartTypingEngine.getChineseCandidates(
+            rawBuffer = "zx",
+            customShortcuts = emptyMap(),
+            prefs = prefs,
+            wordFrequencies = suppressedMap,
+            importedLexicon = rimeIdx,
+        )
+        assertFalse("Suppressed word '真香' must also be hidden under shorthand 'zx'", shortCands.any { it.text == "真香" })
+
+        val shiCands = SmartTypingEngine.getChineseCandidates(
+            rawBuffer = "shi",
+            customShortcuts = emptyMap(),
+            prefs = prefs,
+            wordFrequencies = suppressedMap,
+        )
+        assertEquals("世", shiCands.first().text)
+    }
+
+    @Test
+    fun autoPairBracketsQuotesAndNoBookTitleMarks() {
+        // Ensure book title marks 《 and 》 are completely removed from all swipe keys
+        for (c in 'a'..'z') {
+            val chSym = com.example.engine.KeySwipeSymbols.forKey(c.toString(), isChinese = true)
+            assertFalse("Key $c must not map to 《, 》, or 「」", chSym == "《" || chSym == "》" || chSym == "「」")
+        }
+        assertEquals("[]", com.example.engine.KeySwipeSymbols.forKey("z", isChinese = true))
+        assertEquals("♡", com.example.engine.KeySwipeSymbols.forKey("x", isChinese = true))
+        assertEquals("%", com.example.engine.KeySwipeSymbols.forKey("y", isChinese = true))
+        assertEquals("“”", com.example.engine.KeySwipeSymbols.forKey("e", isChinese = true))
+        assertEquals("（）", com.example.engine.KeySwipeSymbols.forKey("t", isChinese = true))
+        assertEquals("【】", com.example.engine.KeySwipeSymbols.forKey("c", isChinese = true))
+
+        // Pressing either left OR right bracket/quote emits the full pair with cursorBack = 1
+        assertEquals("“”" to 1, com.example.engine.KeySwipeSymbols.resolveAutoPair("“"))
+        assertEquals("“”" to 1, com.example.engine.KeySwipeSymbols.resolveAutoPair("”"))
+        assertEquals("（）" to 1, com.example.engine.KeySwipeSymbols.resolveAutoPair("（"))
+        assertEquals("（）" to 1, com.example.engine.KeySwipeSymbols.resolveAutoPair("）"))
+        assertEquals("【】" to 1, com.example.engine.KeySwipeSymbols.resolveAutoPair("【"))
+        assertEquals("【】" to 1, com.example.engine.KeySwipeSymbols.resolveAutoPair("】"))
+        assertEquals("()" to 1, com.example.engine.KeySwipeSymbols.resolveAutoPair(")"))
+        assertEquals("[]" to 1, com.example.engine.KeySwipeSymbols.resolveAutoPair("]"))
+        assertEquals("{}" to 1, com.example.engine.KeySwipeSymbols.resolveAutoPair("}"))
+    }
+
+    @Test
+    fun emailDomainAutocompleteSurfacesAndFiltersDomains() {
+        val all = SmartTypingEngine.getEmailDomainCandidates("alice@")
+        assertTrue(all.isNotEmpty())
+        assertEquals("@qq.com", all[0].text)
+        assertEquals("qq.com", all[0].matchedInput)
+        assertTrue(all[0].isPrediction)
+        assertTrue(all.any { it.text == "@163.com" })
+        assertTrue(all.any { it.text == "@gmail.com" })
+
+        val filtered = SmartTypingEngine.getEmailDomainCandidates("alice@gm")
+        assertEquals(listOf("@gmail.com"), filtered.map { it.text })
+        assertEquals("ail.com", filtered.first().matchedInput)
+
+        assertTrue(SmartTypingEngine.getEmailDomainCandidates("alice@gmail.com").isEmpty())
+        assertTrue(SmartTypingEngine.getEmailDomainCandidates("alice@ ").isEmpty())
+        assertTrue(SmartTypingEngine.getEmailDomainCandidates("hello").isEmpty())
+    }
 }
+

@@ -1,0 +1,327 @@
+package com.example.engine
+
+import java.io.BufferedReader
+import java.util.PriorityQueue
+
+/**
+ * Single entry parsed from an external Rime `.dict.yaml` or custom `.txt` phrase dictionary.
+ */
+data class ImportedLexEntry(
+    val word: String,
+    val pinyin: String,    // compact lowercase, e.g. "nihaoshijie"
+    val initials: String,  // shorthand initials, e.g. "nhsj"
+    val t9: String,        // 9-key digits, e.g. "64426744543"
+    val weight: Int = 100,
+    val sourceTag: String = "导入词库",
+)
+
+/**
+ * Fast O(1) indexed view of all imported external / personal dictionaries.
+ */
+data class ImportedLexiconIndex(
+    val entries: List<ImportedLexEntry> = emptyList(),
+    val byPinyin: Map<String, List<ImportedLexEntry>> = emptyMap(),
+    val byInitials: Map<String, List<ImportedLexEntry>> = emptyMap(),
+    val byT9: Map<String, List<ImportedLexEntry>> = emptyMap(),
+) {
+    val size: Int get() = entries.size
+
+    companion object {
+        val EMPTY = ImportedLexiconIndex()
+
+        fun fromEntries(entries: List<ImportedLexEntry>): ImportedLexiconIndex {
+            if (entries.isEmpty()) return EMPTY
+            val sorted = entries
+                .distinctBy { "${it.pinyin}\u0000${it.word}" }
+                .sortedByDescending { it.weight }
+            val byPinyin = HashMap<String, MutableList<ImportedLexEntry>>()
+            val byInitials = HashMap<String, MutableList<ImportedLexEntry>>()
+            val byT9 = HashMap<String, MutableList<ImportedLexEntry>>()
+            for (e in sorted) {
+                if (e.pinyin.isNotEmpty()) {
+                    byPinyin.getOrPut(e.pinyin) { mutableListOf() }.add(e)
+                }
+                if (e.initials.length >= 2) {
+                    byInitials.getOrPut(e.initials) { mutableListOf() }.add(e)
+                }
+                if (e.t9.isNotEmpty()) {
+                    byT9.getOrPut(e.t9) { mutableListOf() }.add(e)
+                }
+            }
+            return ImportedLexiconIndex(
+                entries = sorted,
+                byPinyin = byPinyin,
+                byInitials = byInitials,
+                byT9 = byT9,
+            )
+        }
+    }
+}
+
+/**
+ * Parses Rime `.dict.yaml` (雾凇拼音 / 白霜词库格式) and simple `.txt` custom dictionaries
+ * (`词\t拼音\t权重`, `缩写\t词条`, `缩写=词条`, or plain Chinese word lists).
+ */
+object RimeDictParser {
+
+    private val charToPrimaryPinyin: Map<Char, String> by lazy {
+        val map = HashMap<Char, String>(4096)
+        for ((syllable, chars) in FullPinyinSyllables.map) {
+            for (c in chars) {
+                val ch = c.firstOrNull() ?: continue
+                map.putIfAbsent(ch, syllable)
+            }
+        }
+        map
+    }
+
+    fun parse(rawContent: String, sourceTag: String = "导入词库", maxEntries: Int = 60_000): List<ImportedLexEntry> {
+        if (rawContent.isBlank()) return emptyList()
+        return rawContent.reader().buffered().use { reader ->
+            parseReader(reader, sourceTag = sourceTag, maxEntries = maxEntries)
+        }
+    }
+
+    /**
+     * Streams a Rime `.dict.yaml` or `.txt` from a [BufferedReader] and retains the top [maxEntries]
+     * entries ranked by weight across the entire A-Z dictionary without buffering the full file in RAM.
+     */
+    fun parseReader(
+        reader: BufferedReader,
+        sourceTag: String = "导入词库",
+        maxEntries: Int = 60_000,
+    ): List<ImportedLexEntry> {
+        if (maxEntries <= 0) return emptyList()
+
+        val heap = PriorityQueue<ImportedLexEntry>(minOf(maxEntries + 1, 1024)) { a, b ->
+            a.weight.compareTo(b.weight)
+        }
+
+        val preHeaderBuffer = ArrayList<String>(64)
+        var sawYamlMeta = false
+        var passedHeaderEnd = false
+        var lineCount = 0
+
+        fun acceptLine(rawLine: String) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) return
+            val entry = parseSingleLine(line, sourceTag) ?: return
+            if (heap.size < maxEntries) {
+                heap.add(entry)
+            } else {
+                val lowest = heap.peek()
+                if (lowest != null && entry.weight > lowest.weight) {
+                    heap.poll()
+                    heap.add(entry)
+                }
+            }
+        }
+
+        while (true) {
+            val line = reader.readLine() ?: break
+            lineCount++
+            if (!passedHeaderEnd && lineCount <= 120) {
+                val trimmed = line.trim()
+                if (trimmed == "...") {
+                    passedHeaderEnd = true
+                    preHeaderBuffer.clear()
+                    continue
+                }
+                if (trimmed == "---" ||
+                    trimmed.startsWith("name:") ||
+                    trimmed.startsWith("version:") ||
+                    trimmed.startsWith("sort:") ||
+                    trimmed.startsWith("columns:") ||
+                    trimmed.startsWith("import_tables:") ||
+                    trimmed.startsWith("use_preset_vocabulary:")
+                ) {
+                    sawYamlMeta = true
+                }
+                preHeaderBuffer.add(line)
+                if (lineCount == 120) {
+                    // Flush lines past 120 if there was no `...` marker
+                    for (buffered in preHeaderBuffer) {
+                        val t = buffered.trim()
+                        if (sawYamlMeta && (t == "---" || t.matches(Regex("^[a-zA-Z_]+\\s*:.*")) || t.startsWith("- "))) {
+                            continue
+                        }
+                        acceptLine(buffered)
+                    }
+                    preHeaderBuffer.clear()
+                }
+                continue
+            }
+            acceptLine(line)
+        }
+
+        if (preHeaderBuffer.isNotEmpty()) {
+            for (buffered in preHeaderBuffer) {
+                val t = buffered.trim()
+                if (sawYamlMeta && (t == "---" || t.matches(Regex("^[a-zA-Z_]+\\s*:.*")) || t.startsWith("- "))) {
+                    continue
+                }
+                acceptLine(buffered)
+            }
+        }
+
+        return heap.sortedByDescending { it.weight }
+    }
+
+    private fun parseSingleLine(line: String, sourceTag: String): ImportedLexEntry? {
+        // Support tab-separated (Rime standard), `=`, or multi-space separated custom `.txt`
+        val parts: List<String> = when {
+            '\t' in line -> line.split('\t').map { it.trim() }.filter { it.isNotEmpty() }
+            '=' in line -> {
+                val idx = line.indexOf('=')
+                listOf(line.substring(0, idx).trim(), line.substring(idx + 1).trim())
+                    .filter { it.isNotEmpty() }
+            }
+            else -> {
+                val ws = line.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                if (ws.size >= 2 && isPureLatinKey(ws[0])) {
+                    // e.g. "xy 萧炎" or "nhsj 你好世界"
+                    listOf(ws[0], ws.drop(1).joinToString(" "))
+                } else if (ws.size >= 2 && ws.drop(1).all { isPinyinToken(it) || it.toIntOrNull() != null }) {
+                    // e.g. "你好世界 ni hao shi jie 1000"
+                    val weightTail = ws.last().toIntOrNull()
+                    if (weightTail != null && ws.size >= 3) {
+                        listOf(ws[0], ws.subList(1, ws.size - 1).joinToString(" "), weightTail.toString())
+                    } else {
+                        listOf(ws[0], ws.drop(1).joinToString(" "))
+                    }
+                } else {
+                    listOf(line)
+                }
+            }
+        }
+        if (parts.isEmpty()) return null
+
+        val first = parts[0]
+        val second = parts.getOrNull(1)
+        val third = parts.getOrNull(2)
+
+        // Format A: `abbrev\texpansion` or `pinyin\tword` (e.g. "xy\t萧炎" or "dz=北京市朝阳区")
+        if (second != null && isPureLatinKey(first) && !isPureLatinKey(second)) {
+            val cleanCode = first.lowercase().filter { it in 'a'..'z' }
+            if (cleanCode.isEmpty()) return null
+            val inferredPy = inferPinyinForChinese(second)
+            val useAsPinyin = inferredPy.ifEmpty { cleanCode }
+            val initials = when {
+                cleanCode.length in 2..8 && cleanCode != inferredPy -> cleanCode
+                else -> extractInitials(useAsPinyin)
+            }
+            val weight = third?.toIntOrNull()?.coerceIn(1, 1_000_000) ?: 500
+            return ImportedLexEntry(
+                word = second,
+                pinyin = if (inferredPy.isNotEmpty() && inferredPy != cleanCode) inferredPy else cleanCode,
+                initials = initials,
+                t9 = QwertyAdjacency.toT9Digits(if (inferredPy.isNotEmpty()) inferredPy else cleanCode),
+                weight = weight,
+                sourceTag = sourceTag,
+            )
+        }
+
+        // Format B: Standard Rime `word\tpinyin[\tweight]` (e.g. "你好世界\tni hao shi jie\t1000")
+        if (second != null) {
+            val rawPyTokens = second.lowercase()
+                .split(Regex("[\\s']+"))
+                .map { token -> token.filter { it in 'a'..'z' } }
+                .filter { it.isNotEmpty() }
+            if (rawPyTokens.isEmpty()) return null
+            val compactPy = rawPyTokens.joinToString("")
+            val initials = if (rawPyTokens.size > 1) {
+                rawPyTokens.joinToString("") { it.first().toString() }
+            } else {
+                extractInitials(compactPy)
+            }
+            val weight = third?.toIntOrNull()?.coerceIn(1, 1_000_000) ?: 200
+            return ImportedLexEntry(
+                word = first,
+                pinyin = compactPy,
+                initials = initials,
+                t9 = QwertyAdjacency.toT9Digits(compactPy),
+                weight = weight,
+                sourceTag = sourceTag,
+            )
+        }
+
+        // Format C: Single-column Chinese word list (auto-annotate Pinyin & initials from 415 syllables)
+        val inferred = inferPinyinForChinese(first)
+        if (inferred.isNotEmpty() && first.length >= 2) {
+            val initials = buildString {
+                for (ch in first) {
+                    val syl = charToPrimaryPinyin[ch]
+                    if (syl != null) append(syl[0])
+                }
+            }
+            return ImportedLexEntry(
+                word = first,
+                pinyin = inferred,
+                initials = initials,
+                t9 = QwertyAdjacency.toT9Digits(inferred),
+                weight = 300,
+                sourceTag = sourceTag,
+            )
+        }
+        return null
+    }
+
+    fun inferPinyinForChinese(text: String): String {
+        val parts = ArrayList<String>(text.length)
+        for (ch in text) {
+            val py = charToPrimaryPinyin[ch] ?: return ""
+            parts.add(py)
+        }
+        return parts.joinToString("")
+    }
+
+    fun inferInitialsForChinese(text: String): String {
+        val sb = StringBuilder()
+        for (ch in text) {
+            val py = charToPrimaryPinyin[ch] ?: continue
+            sb.append(py[0])
+        }
+        return sb.toString()
+    }
+
+    fun extractInitials(compactPinyin: String): String {
+        val sb = StringBuilder()
+        var idx = 0
+        while (idx < compactPinyin.length) {
+            val match = FullPinyinSyllables.allSyllablesSorted.firstOrNull { compactPinyin.startsWith(it, idx) }
+            if (match != null) {
+                sb.append(match[0])
+                idx += match.length
+            } else {
+                sb.append(compactPinyin[idx])
+                idx += 1
+            }
+        }
+        return sb.toString()
+    }
+
+    fun toRimeYaml(entries: List<ImportedLexEntry>, dictName: String = "zhijian_personal"): String = buildString {
+        appendLine("# Rime dictionary")
+        appendLine("# encoding: utf-8")
+        appendLine("---")
+        appendLine("name: $dictName")
+        appendLine("version: \"1.0\"")
+        appendLine("sort: by_weight")
+        appendLine("...")
+        for (e in entries) {
+            append(e.word)
+            append('\t')
+            append(e.pinyin)
+            append('\t')
+            appendLine(e.weight)
+        }
+    }
+
+    private fun isPureLatinKey(s: String): Boolean =
+        s.isNotEmpty() && s.all { it in 'a'..'z' || it in 'A'..'Z' || it == '\'' }
+
+    private fun isPinyinToken(s: String): Boolean {
+        val clean = s.lowercase().replace("'", "")
+        return clean.isNotEmpty() && clean.all { it in 'a'..'z' }
+    }
+}

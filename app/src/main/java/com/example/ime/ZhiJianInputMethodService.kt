@@ -1,5 +1,6 @@
 package com.example.ime
 
+import android.annotation.SuppressLint
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
@@ -7,27 +8,40 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedTextRequest
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.PopupWindow
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import com.example.data.AppDatabase
 import com.example.data.AiRepository
+import com.example.data.AppDatabase
+import com.example.data.ClipboardHistoryStore
 import com.example.data.DictionaryRepository
 import com.example.data.DomesticAiRepository
+import com.example.data.ImportedLexiconStore
 import com.example.data.PrefsManager
+import com.example.data.WordFrequencyStore
 import com.example.engine.CandidateItem
+import com.example.engine.KeySwipeSymbols
 import com.example.engine.SmartTypingEngine
 import com.example.engine.TypingPreferences
 import com.example.ui.theme.ThemeMode
+import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,7 +58,11 @@ import kotlinx.coroutines.launch
 class ZhiJianInputMethodService : InputMethodService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var prefsManager: PrefsManager
+    private lateinit var wordFrequencyStore: WordFrequencyStore
+    private lateinit var importedLexiconStore: ImportedLexiconStore
+    private lateinit var clipboardStore: ClipboardHistoryStore
     private lateinit var dictionaryRepository: DictionaryRepository
     private val aiRepository: AiRepository by lazy {
         DomesticAiRepository(
@@ -59,50 +77,204 @@ class ZhiJianInputMethodService : InputMethodService() {
     private var aiJob: Job? = null
 
     private var composingBuffer = StringBuilder()
+    private var pendingPhrasePinyin = StringBuilder()
+    private var pendingPhraseText = StringBuilder()
     private var isChineseMode = true
+    private var preferredChineseBeforeDirect = true
+    private var isT9Mode = false
     private var isShiftOn = false
     private var isSymbolMode = false
+    private var showMoreSymbols = false
+    private var isClipboardMode = false
+    private var isEditCursorMode = false
+    private var isSelectMode = false
+    private var isPasswordField = false
+    private var isDirectLatinField = false
+    private var currentImeAction = EditorInfo.IME_ACTION_NONE
+    private var isInternalComposingUpdate = false
     private var lastCommittedText = ""
 
     private var rootLayout: LinearLayout? = null
+    private var composingBarView: LinearLayout? = null
+    private var topBarView: LinearLayout? = null
     private var composingLabel: TextView? = null
+    private var splitChipView: TextView? = null
+    private var t9ChipView: TextView? = null
+    private var quickToolRow: LinearLayout? = null
+    private var quickClipChip: TextView? = null
+    private var quickPasteChip: TextView? = null
+    private var quickCopyChip: TextView? = null
+    private var quickEditChip: TextView? = null
+    private var candidatesScroll: HorizontalScrollView? = null
     private var candidatesRow: LinearLayout? = null
     private var aiChipView: TextView? = null
     private var keyboardBody: LinearLayout? = null
 
+    private var keyPopupWindow: PopupWindow? = null
+    private var keyPopupLabel: TextView? = null
+
+    private var isRepeatDeleting = false
+    private val repeatDeleteRunnable = object : Runnable {
+        override fun run() {
+            if (!isRepeatDeleting) return
+            onBackspace()
+            mainHandler.postDelayed(this, REPEAT_DELETE_INTERVAL_MS)
+        }
+    }
+
+    private var repeatKeyCode: Int? = null
+    private val repeatKeyRunnable = object : Runnable {
+        override fun run() {
+            val code = repeatKeyCode ?: return
+            sendCursorKeyEvent(code)
+            mainHandler.postDelayed(this, REPEAT_ARROW_INTERVAL_MS)
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         prefsManager = PrefsManager(this)
+        wordFrequencyStore = WordFrequencyStore(this)
+        importedLexiconStore = ImportedLexiconStore(this)
+        clipboardStore = ClipboardHistoryStore(this)
         val db = AppDatabase.getInstance(this)
         dictionaryRepository = DictionaryRepository(db.customPhraseDao(), db.correctionLogDao())
+        isT9Mode = false
+        serviceScope.launch {
+            try {
+                dictionaryRepository.seedStarterPhrasesIfEmpty()
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to seed starter phrases in IME", e)
+            }
+        }
         reloadSettingsAndDict()
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        stopRepeatDelete()
+        stopRepeatArrow()
+        dismissKeyPopup()
         reloadSettingsAndDict()
+
         composingBuffer.clear()
+        clearPendingAutoPhrase()
+        isClipboardMode = false
+        isEditCursorMode = false
+        isSelectMode = false
+        configureForEditorInfo(info, restarting)
+
+        if (!restarting) {
+            lastCommittedText = ""
+            isShiftOn = false
+        }
         refreshKeyboardColorsAndKeys()
         updateCandidates()
     }
 
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int,
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        // If user tapped elsewhere in the host EditText and host cleared composing span, clear local buffer cleanly
+        if (!isInternalComposingUpdate &&
+            composingBuffer.isNotEmpty() &&
+            candidatesStart == -1 &&
+            candidatesEnd == -1
+        ) {
+            composingBuffer.clear()
+            clearPendingAutoPhrase()
+            updateCandidates()
+        }
+    }
+
     override fun onFinishInputView(finishingInput: Boolean) {
-        composingBuffer.clear()
+        stopRepeatDelete()
+        stopRepeatArrow()
+        dismissKeyPopup()
+        clearPendingAutoPhrase()
+        if (composingBuffer.isNotEmpty()) {
+            composingBuffer.clear()
+            finishComposingInConnection()
+        }
         aiJob?.cancel()
         super.onFinishInputView(finishingInput)
     }
 
     override fun onDestroy() {
+        stopRepeatDelete()
+        stopRepeatArrow()
+        dismissKeyPopup()
         aiJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
     }
 
+    private fun configureForEditorInfo(info: EditorInfo?, restarting: Boolean) {
+        val inputType = info?.inputType ?: InputType.TYPE_CLASS_TEXT
+        val inputClass = inputType and InputType.TYPE_MASK_CLASS
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+
+        val numericField = inputClass == InputType.TYPE_CLASS_NUMBER ||
+            inputClass == InputType.TYPE_CLASS_PHONE ||
+            inputClass == InputType.TYPE_CLASS_DATETIME
+
+        isPasswordField = (inputClass == InputType.TYPE_CLASS_TEXT && (
+            variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+            )) || (inputClass == InputType.TYPE_CLASS_NUMBER &&
+            variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+
+        val latinVariation = isPasswordField || (inputClass == InputType.TYPE_CLASS_TEXT && (
+            variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS ||
+                variation == InputType.TYPE_TEXT_VARIATION_URI
+            ))
+
+        val wasDirect = isDirectLatinField
+        isDirectLatinField = latinVariation
+
+        if (!restarting || numericField || latinVariation) {
+            isSymbolMode = numericField
+            showMoreSymbols = false
+        }
+
+        if (isDirectLatinField) {
+            if (!wasDirect) {
+                preferredChineseBeforeDirect = isChineseMode
+            }
+            isChineseMode = false
+        } else if (wasDirect) {
+            isChineseMode = preferredChineseBeforeDirect
+        }
+
+        isT9Mode = false
+
+        val imeOptions = info?.imeOptions ?: 0
+        currentImeAction = if ((imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) == 0) {
+            imeOptions and EditorInfo.IME_MASK_ACTION
+        } else {
+            EditorInfo.IME_ACTION_NONE
+        }
+    }
+
     private fun reloadSettingsAndDict() {
         typingPrefs = prefsManager.readTypingPrefs()
+        wordFrequencyStore.reloadFromDisk()
+        importedLexiconStore.reloadFromDisk()
+        clipboardStore.reloadFromDisk()
         serviceScope.launch {
             try {
                 customShortcuts = dictionaryRepository.getShortcutsSnapshot()
+                if (composingBuffer.isNotEmpty()) {
+                    updateCandidates()
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to load shortcuts snapshot", e)
             }
@@ -130,22 +302,102 @@ class ZhiJianInputMethodService : InputMethodService() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
-            setPadding(dp(4f), dp(6f), dp(4f), dp(10f))
+            setPadding(dp(1f), dp(5f), dp(1f), dp(10f))
         }
         rootLayout = root
 
-        // Top composing preview strip
+        // Fixed-height composing & quick utility strip (clipboard / paste / copy / cursor arrows)
         val composingBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10f), dp(2f), dp(10f), dp(2f))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(38f),
+            )
+            setPadding(dp(6f), dp(2f), dp(6f), dp(2f))
         }
+        composingBarView = composingBar
         composingLabel = TextView(this).apply {
-            textSize = 12f
+            textSize = 13f
             typeface = Typeface.MONOSPACE
-            visibility = View.GONE
+            maxLines = 1
         }
         composingBar.addView(composingLabel)
+
+        splitChipView = TextView(this).apply {
+            text = "分词 '"
+            textSize = 11.5f
+            setPadding(dp(8f), dp(3f), dp(8f), dp(3f))
+            visibility = View.GONE
+            setOnClickListener {
+                performHaptic(this)
+                onCharPressed("'")
+            }
+        }
+        val splitLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { marginStart = dp(8f) }
+        composingBar.addView(splitChipView, splitLp)
+
+        val tools = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+        fun makeToolbarChip(label: String, weight: Float, onClick: () -> Unit): TextView {
+            return TextView(this).apply {
+                text = label
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                maxLines = 1
+                layoutParams = LinearLayout.LayoutParams(0, dp(32f), weight).apply {
+                    marginEnd = dp(4f)
+                }
+                setOnClickListener {
+                    performHaptic(this)
+                    onClick()
+                }
+            }
+        }
+        quickClipChip = makeToolbarChip("剪贴板", 1f) {
+            flushComposingRaw()
+            if (!isPasswordField) clipboardStore.syncFromSystemClipboard()
+            isClipboardMode = !isClipboardMode
+            isEditCursorMode = false
+            isSelectMode = false
+            refreshKeyboardColorsAndKeys()
+            updateCandidates()
+        }.also { tools.addView(it) }
+        quickPasteChip = makeToolbarChip("粘贴", 0.85f) {
+            performPasteLatest()
+        }.also { tools.addView(it) }
+        quickCopyChip = makeToolbarChip("复制", 0.85f) {
+            performCopyAction()
+        }.also { tools.addView(it) }
+        quickEditChip = makeToolbarChip("方向/选", 1.1f) {
+            flushComposingRaw()
+            isEditCursorMode = !isEditCursorMode
+            isClipboardMode = false
+            if (!isEditCursorMode) isSelectMode = false
+            refreshKeyboardColorsAndKeys()
+            updateCandidates()
+        }.also {
+            (it.layoutParams as LinearLayout.LayoutParams).marginEnd = 0
+            tools.addView(it)
+        }
+        quickToolRow = tools
+        composingBar.addView(tools)
+
+        t9ChipView = TextView(this).apply {
+            visibility = View.GONE
+        }
+        composingBar.addView(t9ChipView)
+
         root.addView(composingBar)
 
         // Candidate + AI bar
@@ -154,15 +406,17 @@ class ZhiJianInputMethodService : InputMethodService() {
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(44f),
+                dp(48f),
             )
             setPadding(dp(4f), dp(2f), dp(4f), dp(4f))
         }
+        topBarView = topBar
 
         val scroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
         }
+        candidatesScroll = scroll
         candidatesRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -219,12 +473,21 @@ class ZhiJianInputMethodService : InputMethodService() {
         val accentBg = if (dark) Color.parseColor("#3B82F6") else Color.parseColor("#2563EB")
         val accentShadow = if (dark) Color.parseColor("#1D4ED8") else Color.parseColor("#1E3A8A")
         val keyText = if (dark) Color.parseColor("#F1F5F9") else Color.parseColor("#0F172A")
+        val subTextColor = if (dark) Color.parseColor("#94A3B8") else Color.parseColor("#64748B")
         val aiText = if (dark) Color.parseColor("#FED7AA") else Color.parseColor("#9A3412")
         val aiBg = if (dark) Color.parseColor("#4A2008") else Color.parseColor("#FFEDD5")
 
         rootLayout?.setBackgroundColor(trayBg)
-        composingLabel?.setTextColor(if (dark) Color.parseColor("#93C5FD") else Color.parseColor("#2563EB"))
+        splitChipView?.apply {
+            setTextColor(keyText)
+            background = GradientDrawable().apply {
+                setColor(funcBg)
+                cornerRadius = dp(6f).toFloat()
+            }
+        }
+        t9ChipView?.visibility = View.GONE
         aiChipView?.apply {
+            visibility = if (isPasswordField) View.GONE else View.VISIBLE
             setTextColor(aiText)
             background = GradientDrawable().apply {
                 setColor(aiBg)
@@ -235,98 +498,127 @@ class ZhiJianInputMethodService : InputMethodService() {
         val body = keyboardBody ?: return
         body.removeAllViews()
 
-        val keyHeight = dp(48f * typingPrefs.keyHeightScale)
+        val screenHeightDp = resources.configuration.screenHeightDp.takeIf { it > 0 } ?: 800
+        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val rowCount = if (!isSymbolMode && !isClipboardMode && !isEditCursorMode && typingPrefs.showNumberRow) 5 else 4
+        val toolbarDp = if (isLandscape) 32f else 38f
+        val candidateDp = if (isLandscape) 36f else 48f
+        val rowGapDp = if (isLandscape) 3f else 5f
+        val maxTotalKbDp = screenHeightDp * (if (isLandscape) 0.62f else 0.56f)
+        val budgetPerRowDp = ((maxTotalKbDp - toolbarDp - candidateDp - 16f - rowGapDp * (rowCount - 1)) / rowCount)
+            .coerceAtLeast(34f)
+        val desiredKeyDp = 68f * typingPrefs.keyHeightScale
+        val baseKeyDp = minOf(desiredKeyDp, budgetPerRowDp)
+        val letterExtraDp = (budgetPerRowDp - baseKeyDp).coerceIn(0f, 6f)
+        val keyHeight = dp(baseKeyDp)
+        val rowGapPx = dp(rowGapDp)
+        val letterExtraPx = dp(letterExtraDp)
 
-        val rows = if (isSymbolMode) {
-            listOf(
-                listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"),
-                listOf("，", "。", "！", "？", "：", "；", "、", "“", "”", "@"),
-                listOf("（", "）", "-", "_", "/", "+", "=", "*", "#", "…"),
-            )
-        } else {
-            buildList {
-                if (typingPrefs.showNumberRow) {
-                    add(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"))
-                }
-                add(listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p"))
-                add(listOf("a", "s", "d", "f", "g", "h", "j", "k", "l"))
-                add(listOf("z", "x", "c", "v", "b", "n", "m"))
+        rootLayout?.setPadding(
+            dp(1f),
+            dp(if (isLandscape) 3f else 5f),
+            dp(1f),
+            dp(if (isLandscape) 4f else 10f),
+        )
+        composingBarView?.layoutParams = (composingBarView?.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            height = dp(toolbarDp)
+        }
+        topBarView?.layoutParams = (topBarView?.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            height = dp(candidateDp)
+        }
+        aiChipView?.apply {
+            minHeight = dp(if (isLandscape) 26f else 36f)
+            setPadding(dp(if (isLandscape) 8f else 12f), dp(if (isLandscape) 2f else 6f), dp(if (isLandscape) 8f else 12f), dp(if (isLandscape) 2f else 6f))
+            layoutParams = (layoutParams as? LinearLayout.LayoutParams)?.apply {
+                height = dp(if (isLandscape) 28f else 36f)
             }
         }
 
-        rows.forEachIndexed { rowIdx, keys ->
-            val rowView = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = dp(5f) }
-            }
+        val accentTextColor = if (dark) Color.parseColor("#60A5FA") else Color.parseColor("#2563EB")
+        val activeChipBg = if (dark) Color.parseColor("#1E3A8A") else Color.parseColor("#DBEAFE")
 
-            if (!isSymbolMode && rowIdx == rows.lastIndex) {
-                // Shift key
-                rowView.addView(
-                    makeKeyView(
-                        label = if (isShiftOn) "⇧" else "↑",
-                        weight = 1.45f,
-                        heightPx = keyHeight,
-                        bg = if (isShiftOn) accentBg else funcBg,
-                        shadow = if (isShiftOn) accentShadow else funcShadow,
-                        textColor = if (isShiftOn) Color.WHITE else keyText,
-                        textSizeSp = 17f,
-                    ) {
-                        isShiftOn = !isShiftOn
-                        refreshKeyboardColorsAndKeys()
-                    },
-                )
+        fun styleToolChip(chip: TextView?, active: Boolean, visible: Boolean = true) {
+            chip?.apply {
+                visibility = if (visible) View.VISIBLE else View.GONE
+                setTextColor(if (active) accentTextColor else keyText)
+                background = GradientDrawable().apply {
+                    setColor(if (active) activeChipBg else funcBg)
+                    cornerRadius = dp(9f).toFloat()
+                }
             }
+        }
+        styleToolChip(quickClipChip, isClipboardMode, visible = !isPasswordField)
+        styleToolChip(quickPasteChip, false, visible = true)
+        styleToolChip(quickCopyChip, false, visible = !isPasswordField)
+        styleToolChip(quickEditChip, isEditCursorMode || isSelectMode, visible = true)
+        quickEditChip?.text = if (isSelectMode) "选择中" else "方向/选"
 
-            if (!isSymbolMode && keys.size == 9) {
-                rowView.addView(View(this), LinearLayout.LayoutParams(0, 1, 0.35f))
-            }
+        if (isClipboardMode) {
+            buildClipboardPanel(
+                body = body,
+                panelHeight = (keyHeight * 4) + dp(rowGapDp * 3f),
+                keyBg = keyBg,
+                funcBg = funcBg,
+                keyText = keyText,
+                subTextColor = subTextColor,
+                accentText = accentTextColor,
+                dark = dark,
+            )
+            return
+        }
 
-            for (key in keys) {
-                val display = if (!isSymbolMode && isShiftOn && key.length == 1 && key[0].isLetter()) {
-                    key.uppercase()
-                } else key
-                rowView.addView(
-                    makeKeyView(
-                        label = display,
-                        weight = 1f,
-                        heightPx = keyHeight,
-                        bg = keyBg,
-                        shadow = keyShadow,
-                        textColor = keyText,
-                        textSizeSp = if (isSymbolMode) 16f else 18f,
-                    ) {
-                        onCharPressed(display)
-                    },
-                )
-            }
+        if (isEditCursorMode) {
+            buildEditCursorPanel(
+                body = body,
+                keyHeight = keyHeight,
+                keyBg = keyBg,
+                keyShadow = keyShadow,
+                funcBg = funcBg,
+                funcShadow = funcShadow,
+                accentBg = accentBg,
+                accentShadow = accentShadow,
+                activeBg = activeChipBg,
+                keyText = keyText,
+                accentText = accentTextColor,
+            )
+            return
+        }
 
-            if (!isSymbolMode && keys.size == 9) {
-                rowView.addView(View(this), LinearLayout.LayoutParams(0, 1, 0.35f))
-            }
+        if (isSymbolMode && !showMoreSymbols) {
+            buildNumpadGrid(
+                body = body,
+                keyHeight = keyHeight + dp(letterExtraDp),
+                keyBg = keyBg,
+                keyShadow = keyShadow,
+                funcBg = funcBg,
+                funcShadow = funcShadow,
+                accentBg = accentBg,
+                accentShadow = accentShadow,
+                keyText = keyText,
+                subTextColor = subTextColor,
+                accentText = accentTextColor,
+            )
+            return
+        }
 
-            if (!isSymbolMode && rowIdx == rows.lastIndex) {
-                // Backspace key
-                rowView.addView(
-                    makeKeyView(
-                        label = "⌫",
-                        weight = 1.45f,
-                        heightPx = keyHeight,
-                        bg = funcBg,
-                        shadow = funcShadow,
-                        textColor = keyText,
-                        textSizeSp = 17f,
-                    ) {
-                        onBackspace()
-                    },
-                )
-            }
-
-            body.addView(rowView)
+        when {
+            isSymbolMode -> buildSymbolGrid(body, keyHeight, keyBg, keyShadow, funcBg, funcShadow, keyText)
+            isT9Mode && isChineseMode && !isDirectLatinField ->
+                buildT9Grid(body, keyHeight, keyBg, keyShadow, funcBg, funcShadow, keyText)
+            else -> buildQwertyGrid(
+                body = body,
+                keyHeight = keyHeight,
+                letterExtraPx = letterExtraPx,
+                rowGapPx = rowGapPx,
+                keyBg = keyBg,
+                keyShadow = keyShadow,
+                funcBg = funcBg,
+                funcShadow = funcShadow,
+                accentBg = accentBg,
+                accentShadow = accentShadow,
+                keyText = keyText,
+                subTextColor = subTextColor,
+            )
         }
 
         // Bottom control row
@@ -336,50 +628,87 @@ class ZhiJianInputMethodService : InputMethodService() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(5f) }
+            ).apply { topMargin = rowGapPx }
         }
 
         bottomRow.addView(
             makeKeyView(
                 label = if (isSymbolMode) "返回" else "123",
-                weight = 1.35f,
+                weight = 1.38f,
                 heightPx = keyHeight,
                 bg = funcBg,
                 shadow = funcShadow,
                 textColor = keyText,
-                textSizeSp = 14f,
+                textSizeSp = 15.5f,
             ) {
-                isSymbolMode = !isSymbolMode
+                if (isSymbolMode && isDirectLatinField) {
+                    isSymbolMode = false
+                    showMoreSymbols = false
+                } else {
+                    flushComposingRaw()
+                    isSymbolMode = !isSymbolMode
+                    showMoreSymbols = false
+                }
                 refreshKeyboardColorsAndKeys()
             },
         )
 
-        bottomRow.addView(
-            makeKeyView(
-                label = if (isChineseMode) "中" else "EN",
-                weight = 1.1f,
-                heightPx = keyHeight,
-                bg = funcBg,
-                shadow = funcShadow,
-                textColor = if (dark) Color.parseColor("#60A5FA") else Color.parseColor("#2563EB"),
-                textSizeSp = 14f,
-            ) {
-                flushComposingRaw()
-                isChineseMode = !isChineseMode
-                refreshKeyboardColorsAndKeys()
-                updateCandidates()
-            },
-        )
+        if (isSymbolMode) {
+            bottomRow.addView(
+                makeKeyView(
+                    label = "123",
+                    weight = 1.38f,
+                    heightPx = keyHeight,
+                    bg = funcBg,
+                    shadow = funcShadow,
+                    textColor = if (dark) Color.parseColor("#60A5FA") else Color.parseColor("#2563EB"),
+                    textSizeSp = 15.5f,
+                ) {
+                    showMoreSymbols = false
+                    refreshKeyboardColorsAndKeys()
+                },
+            )
+        } else {
+            bottomRow.addView(
+                makeKeyView(
+                    label = if (isChineseMode) "中" else "EN",
+                    weight = 1.38f,
+                    heightPx = keyHeight,
+                    bg = funcBg,
+                    shadow = funcShadow,
+                    textColor = if (dark) Color.parseColor("#60A5FA") else Color.parseColor("#2563EB"),
+                    textSizeSp = 15.5f,
+                ) {
+                    flushComposingRaw()
+                    if (!isDirectLatinField) {
+                        isChineseMode = !isChineseMode
+                        preferredChineseBeforeDirect = isChineseMode
+                        if (!isChineseMode && isT9Mode) {
+                            isT9Mode = false
+                        }
+                    }
+                    isSymbolMode = false
+                    showMoreSymbols = false
+                    refreshKeyboardColorsAndKeys()
+                    updateCandidates()
+                },
+            )
+        }
 
         bottomRow.addView(
             makeKeyView(
-                label = if (isChineseMode) "智键拼音 · 防误触" else "English · Smart",
-                weight = 4.2f,
+                label = when {
+                    isPasswordField -> "密码安全输入"
+                    isDirectLatinField -> "English"
+                    isChineseMode -> "智键拼音 · 防误触"
+                    else -> "English · Smart"
+                },
+                weight = 3.9f,
                 heightPx = keyHeight,
                 bg = keyBg,
                 shadow = keyShadow,
-                textColor = if (dark) Color.parseColor("#94A3B8") else Color.parseColor("#64748B"),
-                textSizeSp = 12f,
+                textColor = subTextColor,
+                textSizeSp = 13f,
             ) {
                 onSpacePressed()
             },
@@ -387,43 +716,44 @@ class ZhiJianInputMethodService : InputMethodService() {
 
         if (isSymbolMode) {
             bottomRow.addView(
-                makeKeyView(
-                    label = "⌫",
+                makeBackspaceKeyView(
                     weight = 1.15f,
                     heightPx = keyHeight,
                     bg = funcBg,
                     shadow = funcShadow,
                     textColor = keyText,
-                    textSizeSp = 17f,
-                ) {
-                    onBackspace()
-                },
+                ),
             )
         } else {
+            val commaChar = if (isChineseMode && !isDirectLatinField) "，" else ","
+            val periodChar = if (isChineseMode && !isDirectLatinField) "。" else "."
             bottomRow.addView(
                 makeKeyView(
-                    label = if (isChineseMode) "，" else ",",
-                    weight = 0.9f,
+                    label = commaChar,
+                    weight = 1.15f,
                     heightPx = keyHeight,
                     bg = funcBg,
                     shadow = funcShadow,
                     textColor = keyText,
-                    textSizeSp = 16f,
+                    textSizeSp = 20f,
+                    swipeHint = periodChar,
+                    subTextColor = subTextColor,
+                    onSwipeUp = { commitPunctuationWithComposing(periodChar) },
                 ) {
-                    commitTextDirect(if (isChineseMode) "，" else ",")
+                    commitPunctuationWithComposing(commaChar)
                 },
             )
         }
 
         bottomRow.addView(
             makeKeyView(
-                label = "完成",
+                label = enterActionLabel(),
                 weight = 1.65f,
                 heightPx = keyHeight,
                 bg = accentBg,
                 shadow = accentShadow,
                 textColor = Color.WHITE,
-                textSizeSp = 14f,
+                textSizeSp = 15.5f,
             ) {
                 onEnterPressed()
             },
@@ -432,6 +762,417 @@ class ZhiJianInputMethodService : InputMethodService() {
         body.addView(bottomRow)
     }
 
+    private fun buildNumpadGrid(
+        body: LinearLayout,
+        keyHeight: Int,
+        keyBg: Int,
+        keyShadow: Int,
+        funcBg: Int,
+        funcShadow: Int,
+        accentBg: Int,
+        accentShadow: Int,
+        keyText: Int,
+        subTextColor: Int,
+        accentText: Int,
+    ) {
+        val digitRows = listOf(
+            Triple("+", listOf("1", "2", "3"), "BACKSPACE"),
+            Triple("-", listOf("4", "5", "6"), "SPACE"),
+            Triple("*", listOf("7", "8", "9"), "/"),
+        )
+        digitRows.forEach { (leftOp, digits, rightKey) ->
+            val rowView = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(6f) }
+            }
+            rowView.addView(
+                makeKeyView(
+                    label = leftOp,
+                    weight = 1f,
+                    heightPx = keyHeight,
+                    bg = funcBg,
+                    shadow = funcShadow,
+                    textColor = keyText,
+                    textSizeSp = 22f,
+                ) {
+                    onCharPressed(leftOp)
+                },
+            )
+            for (digit in digits) {
+                rowView.addView(
+                    makeKeyView(
+                        label = digit,
+                        weight = 1.45f,
+                        heightPx = keyHeight,
+                        bg = keyBg,
+                        shadow = keyShadow,
+                        textColor = keyText,
+                        textSizeSp = 30f,
+                        showPopup = typingPrefs.keyPopup,
+                    ) {
+                        onCharPressed(digit)
+                    },
+                )
+            }
+            when (rightKey) {
+                "BACKSPACE" -> rowView.addView(
+                    makeBackspaceKeyView(
+                        weight = 1.05f,
+                        heightPx = keyHeight,
+                        bg = funcBg,
+                        shadow = funcShadow,
+                        textColor = keyText,
+                    ),
+                )
+                "SPACE" -> rowView.addView(
+                    makeKeyView(
+                        label = "空格",
+                        weight = 1.05f,
+                        heightPx = keyHeight,
+                        bg = funcBg,
+                        shadow = funcShadow,
+                        textColor = subTextColor,
+                        textSizeSp = 14f,
+                    ) {
+                        onSpacePressed()
+                    },
+                )
+                else -> rowView.addView(
+                    makeKeyView(
+                        label = rightKey,
+                        weight = 1.05f,
+                        heightPx = keyHeight,
+                        bg = funcBg,
+                        shadow = funcShadow,
+                        textColor = keyText,
+                        textSizeSp = 22f,
+                    ) {
+                        onCharPressed(rightKey)
+                    },
+                )
+            }
+            body.addView(rowView)
+        }
+
+        val bottomRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(5f) }
+        }
+        bottomRow.addView(
+            makeKeyView(
+                label = "返回",
+                weight = 1f,
+                heightPx = keyHeight,
+                bg = funcBg,
+                shadow = funcShadow,
+                textColor = keyText,
+                textSizeSp = 15.5f,
+            ) {
+                isSymbolMode = false
+                showMoreSymbols = false
+                refreshKeyboardColorsAndKeys()
+            },
+        )
+        bottomRow.addView(
+            makeKeyView(
+                label = "符号",
+                weight = 1.45f,
+                heightPx = keyHeight,
+                bg = funcBg,
+                shadow = funcShadow,
+                textColor = accentText,
+                textSizeSp = 15.5f,
+            ) {
+                showMoreSymbols = true
+                refreshKeyboardColorsAndKeys()
+            },
+        )
+        bottomRow.addView(
+            makeKeyView(
+                label = "0",
+                weight = 1.45f,
+                heightPx = keyHeight,
+                bg = keyBg,
+                shadow = keyShadow,
+                textColor = keyText,
+                textSizeSp = 30f,
+                showPopup = typingPrefs.keyPopup,
+            ) {
+                onCharPressed("0")
+            },
+        )
+        bottomRow.addView(
+            makeKeyView(
+                label = ".",
+                weight = 1.45f,
+                heightPx = keyHeight,
+                bg = funcBg,
+                shadow = funcShadow,
+                textColor = keyText,
+                textSizeSp = 26f,
+            ) {
+                onCharPressed(".")
+            },
+        )
+        bottomRow.addView(
+            makeKeyView(
+                label = enterActionLabel(),
+                weight = 1.05f,
+                heightPx = keyHeight,
+                bg = accentBg,
+                shadow = accentShadow,
+                textColor = Color.WHITE,
+                textSizeSp = 15.5f,
+            ) {
+                onEnterPressed()
+            },
+        )
+        body.addView(bottomRow)
+    }
+
+    private fun buildSymbolGrid(
+        body: LinearLayout,
+        keyHeight: Int,
+        keyBg: Int,
+        keyShadow: Int,
+        funcBg: Int,
+        funcShadow: Int,
+        keyText: Int,
+    ) {
+        val rows = listOf(
+            if (isDirectLatinField) listOf(",", ".", "!", "?", ":", ";", "@", "#", "$", "%")
+            else listOf("，", "。", "！", "？", "：", "；", "、", "“”", "‘’", "@"),
+            if (isDirectLatinField) listOf("()", "[]", "{}", "\"\"", "''", "-", "_", "/", "+", "=")
+            else listOf("（）", "【】", "♡", "-", "_", "/", "+", "=", "*", "%"),
+            if (isDirectLatinField) listOf("~", "*", "&", "^", "\\", "|", "...", ";", ":", "#")
+            else listOf("~", "￥", "$", "&", "^", "[]", "{}", "……", "——", "#"),
+        )
+        rows.forEach { keys ->
+            val rowView = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(6f) }
+            }
+            for (sym in keys) {
+                rowView.addView(
+                    makeKeyView(
+                        label = sym,
+                        weight = 1f,
+                        heightPx = keyHeight,
+                        bg = keyBg,
+                        shadow = keyShadow,
+                        textColor = keyText,
+                        textSizeSp = if (sym.length >= 2) 14.5f else 19f,
+                        showPopup = typingPrefs.keyPopup,
+                    ) {
+                        onCharPressed(sym)
+                    },
+                )
+            }
+            body.addView(rowView)
+        }
+    }
+
+    private fun buildT9Grid(
+        body: LinearLayout,
+        keyHeight: Int,
+        keyBg: Int,
+        keyShadow: Int,
+        funcBg: Int,
+        funcShadow: Int,
+        keyText: Int,
+    ) {
+        val t9Rows = listOf(
+            listOf("1" to "，。", "2" to "2 ABC", "3" to "3 DEF"),
+            listOf("4" to "4 GHI", "5" to "5 JKL", "6" to "6 MNO"),
+            listOf("7" to "7 PQRS", "8" to "8 TUV", "9" to "9 WXYZ"),
+        )
+        t9Rows.forEachIndexed { rowIdx, row ->
+            val rowView = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(5f) }
+            }
+            row.forEach { (digit, label) ->
+                rowView.addView(
+                    makeKeyView(
+                        label = if (digit == "1") "标点\n，。" else label,
+                        weight = 1f,
+                        heightPx = keyHeight,
+                        bg = keyBg,
+                        shadow = keyShadow,
+                        textColor = keyText,
+                        textSizeSp = if (digit == "1") 12f else 13f,
+                        showPopup = typingPrefs.keyPopup,
+                    ) {
+                        if (digit == "1") {
+                            commitPunctuationWithComposing("。")
+                        } else {
+                            onCharPressed(digit)
+                        }
+                    },
+                )
+            }
+            if (rowIdx == 0) {
+                rowView.addView(
+                    makeBackspaceKeyView(
+                        weight = 0.78f,
+                        heightPx = keyHeight,
+                        bg = funcBg,
+                        shadow = funcShadow,
+                        textColor = keyText,
+                    ),
+                )
+            } else {
+                val quickPunct = if (rowIdx == 1) "！" else "？"
+                rowView.addView(
+                    makeKeyView(
+                        label = quickPunct,
+                        weight = 0.78f,
+                        heightPx = keyHeight,
+                        bg = funcBg,
+                        shadow = funcShadow,
+                        textColor = keyText,
+                        textSizeSp = 16f,
+                    ) {
+                        commitPunctuationWithComposing(quickPunct)
+                    },
+                )
+            }
+            body.addView(rowView)
+        }
+    }
+
+    private fun buildQwertyGrid(
+        body: LinearLayout,
+        keyHeight: Int,
+        letterExtraPx: Int,
+        rowGapPx: Int,
+        keyBg: Int,
+        keyShadow: Int,
+        funcBg: Int,
+        funcShadow: Int,
+        accentBg: Int,
+        accentShadow: Int,
+        keyText: Int,
+        subTextColor: Int,
+    ) {
+        val letterKeyHeight = keyHeight + letterExtraPx
+        val rows = buildList {
+            if (typingPrefs.showNumberRow) {
+                add(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"))
+            }
+            add(listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p"))
+            add(listOf("a", "s", "d", "f", "g", "h", "j", "k", "l"))
+            add(listOf("z", "x", "c", "v", "b", "n", "m"))
+        }
+
+        rows.forEachIndexed { rowIdx, keys ->
+            val isLetterRow = keys.firstOrNull()?.firstOrNull()?.isLetter() == true
+            val rowHeight = if (isLetterRow) letterKeyHeight else keyHeight
+            val rowView = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = rowGapPx }
+            }
+
+            if (rowIdx == rows.lastIndex) {
+                rowView.addView(
+                    makeKeyView(
+                        label = if (isShiftOn) "⇧" else "↑",
+                        weight = 1.14f,
+                        heightPx = rowHeight,
+                        bg = if (isShiftOn) accentBg else funcBg,
+                        shadow = if (isShiftOn) accentShadow else funcShadow,
+                        textColor = if (isShiftOn) Color.WHITE else keyText,
+                        textSizeSp = 20f,
+                    ) {
+                        isShiftOn = !isShiftOn
+                        refreshKeyboardColorsAndKeys()
+                    },
+                )
+            }
+
+            if (keys.size == 9) {
+                rowView.addView(View(this), LinearLayout.LayoutParams(0, 1, 0.04f))
+            }
+
+            for (key in keys) {
+                val isLetter = key.length == 1 && key[0].isLetter()
+                val showCaps = isShiftOn && isLetter && (!isChineseMode || isDirectLatinField)
+                val display = if (showCaps) key.uppercase() else key
+                val swipeSym = if (isLetter && !isDirectLatinField) {
+                    KeySwipeSymbols.forKey(key, isChineseMode)
+                } else null
+                rowView.addView(
+                    makeKeyView(
+                        label = display,
+                        weight = 1f,
+                        heightPx = rowHeight,
+                        bg = keyBg,
+                        shadow = keyShadow,
+                        textColor = keyText,
+                        textSizeSp = if (isLetter) 26f else 20f,
+                        showPopup = typingPrefs.keyPopup,
+                        swipeHint = swipeSym,
+                        subTextColor = subTextColor,
+                        onSwipeUp = swipeSym?.let { sym -> { onCharPressed(sym) } },
+                    ) {
+                        onCharPressed(display)
+                    },
+                )
+            }
+
+            if (keys.size == 9) {
+                rowView.addView(View(this), LinearLayout.LayoutParams(0, 1, 0.04f))
+            }
+
+            if (rowIdx == rows.lastIndex) {
+                rowView.addView(
+                    makeBackspaceKeyView(
+                        weight = 1.14f,
+                        heightPx = rowHeight,
+                        bg = funcBg,
+                        shadow = funcShadow,
+                        textColor = keyText,
+                    ),
+                )
+            }
+
+            body.addView(rowView)
+        }
+    }
+
+    private fun enterActionLabel(): String {
+        if (composingBuffer.isNotEmpty()) return "上屏"
+        return when (currentImeAction) {
+            EditorInfo.IME_ACTION_SEARCH -> "搜索"
+            EditorInfo.IME_ACTION_SEND -> "发送"
+            EditorInfo.IME_ACTION_NEXT -> "下一步"
+            EditorInfo.IME_ACTION_GO -> "前往"
+            EditorInfo.IME_ACTION_DONE -> "完成"
+            else -> "换行"
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
     private fun makeKeyView(
         label: String,
         weight: Float,
@@ -440,8 +1181,12 @@ class ZhiJianInputMethodService : InputMethodService() {
         shadow: Int,
         textColor: Int,
         textSizeSp: Float,
+        showPopup: Boolean = false,
+        swipeHint: String? = null,
+        subTextColor: Int = textColor,
+        onSwipeUp: (() -> Unit)? = null,
         onClick: () -> Unit,
-    ): TextView {
+    ): View {
         val radius = dp(8f).toFloat()
         val shadowLayer = GradientDrawable().apply {
             setColor(shadow)
@@ -455,20 +1200,220 @@ class ZhiJianInputMethodService : InputMethodService() {
             setLayerInset(1, 0, 0, 0, dp(2f))
         }
 
-        return TextView(this).apply {
-            text = label
-            setTextColor(textColor)
-            textSize = textSizeSp
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            background = drawable
-            layoutParams = LinearLayout.LayoutParams(0, heightPx, weight).apply {
-                marginStart = dp(2.5f)
-                marginEnd = dp(2.5f)
+        val isCompactKey = heightPx < dp(50f)
+        val showHint = swipeHint != null && heightPx >= dp(36f)
+        val glyphScale = if (isCompactKey) {
+            (heightPx.toFloat() / dp(58f).coerceAtLeast(1)).coerceIn(0.72f, 1f)
+        } else {
+            1f
+        }
+        val scaledTextSize = textSizeSp * glyphScale
+
+        val view: View = if (!showHint) {
+            TextView(this).apply {
+                text = label
+                setTextColor(textColor)
+                textSize = scaledTextSize
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                background = drawable
             }
-            setOnClickListener {
-                performHaptic(this)
-                onClick()
+        } else {
+            FrameLayout(this).apply {
+                background = drawable
+                val hintView = TextView(this@ZhiJianInputMethodService).apply {
+                    text = swipeHint
+                    setTextColor(subTextColor)
+                    textSize = (if (swipeHint.length >= 2) 9.5f else 10.5f) * glyphScale
+                    maxLines = 1
+                    setSingleLine(true)
+                    gravity = Gravity.END
+                    setPadding(0, dp(if (isCompactKey) 1f else 2f), dp(3f), 0)
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP or Gravity.END,
+                    )
+                }
+                val mainLabel = TextView(this@ZhiJianInputMethodService).apply {
+                    text = label
+                    setTextColor(textColor)
+                    textSize = scaledTextSize
+                    typeface = Typeface.DEFAULT_BOLD
+                    maxLines = 1
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(if (isCompactKey) 2f else 4f), 0, 0)
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        Gravity.CENTER,
+                    )
+                }
+                addView(hintView)
+                addView(mainLabel)
+            }
+        }
+
+        view.layoutParams = LinearLayout.LayoutParams(0, heightPx, weight).apply {
+            marginStart = 0
+            marginEnd = dp(1f)
+        }
+
+        var downX = 0f
+        var downY = 0f
+        var swipedUp = false
+        val swipeThresholdPx = dp(30f).toFloat()
+        val releaseSlopPx = dp(18f).toFloat()
+
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    swipedUp = false
+                    if (showPopup) showKeyPopup(v, label.take(2))
+                    return@setOnTouchListener true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (onSwipeUp != null) {
+                        val dy = downY - event.rawY
+                        val dx = abs(event.rawX - downX)
+                        val nowSwiping = dy >= swipeThresholdPx && dy > dx * 1.1f
+                        if (nowSwiping != swipedUp) {
+                            swipedUp = nowSwiping
+                            if (showPopup) {
+                                showKeyPopup(v, if (swipedUp) (swipeHint ?: label) else label.take(2))
+                            }
+                        }
+                    }
+                    return@setOnTouchListener true
+                }
+                MotionEvent.ACTION_UP -> {
+                    dismissKeyPopup()
+                    if (swipedUp && onSwipeUp != null) {
+                        swipedUp = false
+                        performHaptic(v)
+                        onSwipeUp()
+                        return@setOnTouchListener true
+                    }
+                    val insideSlop = event.x in -releaseSlopPx..(v.width + releaseSlopPx) &&
+                        event.y in -releaseSlopPx..(v.height + releaseSlopPx)
+                    if (insideSlop) {
+                        performHaptic(v)
+                        onClick()
+                    }
+                    return@setOnTouchListener true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    swipedUp = false
+                    dismissKeyPopup()
+                    return@setOnTouchListener true
+                }
+            }
+            false
+        }
+        view.setOnClickListener {
+            performHaptic(it)
+            onClick()
+        }
+        return view
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun makeBackspaceKeyView(
+        weight: Float,
+        heightPx: Int,
+        bg: Int,
+        shadow: Int,
+        textColor: Int,
+    ): View {
+        val view = makeKeyView(
+            label = "⌫",
+            weight = weight,
+            heightPx = heightPx,
+            bg = bg,
+            shadow = shadow,
+            textColor = textColor,
+            textSizeSp = 17f,
+        ) {
+            onBackspace()
+        }
+        view.setOnClickListener(null)
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    performHaptic(v)
+                    onBackspace()
+                    startRepeatDelete()
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    stopRepeatDelete()
+                    true
+                }
+                else -> false
+            }
+        }
+        return view
+    }
+
+    private fun startRepeatDelete() {
+        stopRepeatDelete()
+        isRepeatDeleting = true
+        mainHandler.postDelayed(repeatDeleteRunnable, REPEAT_DELETE_INITIAL_DELAY_MS)
+    }
+
+    private fun stopRepeatDelete() {
+        isRepeatDeleting = false
+        mainHandler.removeCallbacks(repeatDeleteRunnable)
+    }
+
+    private fun showKeyPopup(anchor: View, label: String) {
+        if (!typingPrefs.keyPopup || !anchor.isAttachedToWindow) return
+        val dark = isDarkMode()
+        val popupBg = GradientDrawable().apply {
+            setColor(if (dark) Color.parseColor("#334155") else Color.WHITE)
+            setStroke(dp(1f), if (dark) Color.parseColor("#475569") else Color.parseColor("#CBD5E1"))
+            cornerRadius = dp(10f).toFloat()
+        }
+        val tv = keyPopupLabel ?: TextView(this).apply {
+            gravity = Gravity.CENTER
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
+        }.also { keyPopupLabel = it }
+
+        tv.text = label
+        tv.setTextColor(if (dark) Color.parseColor("#F8FAFC") else Color.parseColor("#0F172A"))
+        tv.background = popupBg
+
+        val pw = keyPopupWindow ?: PopupWindow(
+            tv,
+            dp(50f),
+            dp(54f),
+            false,
+        ).apply {
+            isTouchable = false
+            elevation = dp(6f).toFloat()
+        }.also { keyPopupWindow = it }
+
+        runCatching {
+            val loc = IntArray(2)
+            anchor.getLocationInWindow(loc)
+            val x = loc[0] + (anchor.width - dp(50f)) / 2
+            val y = (loc[1] - dp(58f)).coerceAtLeast(0)
+            if (pw.isShowing) {
+                pw.update(x, y, dp(50f), dp(54f))
+            } else {
+                pw.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y)
+            }
+        }
+    }
+
+    private fun dismissKeyPopup() {
+        runCatching {
+            if (keyPopupWindow?.isShowing == true) {
+                keyPopupWindow?.dismiss()
             }
         }
     }
@@ -484,37 +1429,112 @@ class ZhiJianInputMethodService : InputMethodService() {
         }
     }
 
+    private fun syncComposingToIc() {
+        if (isDirectLatinField) return
+        val ic = currentInputConnection ?: return
+        isInternalComposingUpdate = true
+        try {
+            if (composingBuffer.isNotEmpty()) {
+                ic.setComposingText(composingBuffer.toString(), 1)
+            } else {
+                ic.finishComposingText()
+            }
+        } finally {
+            isInternalComposingUpdate = false
+        }
+    }
+
+    private fun finishComposingInConnection() {
+        val ic = currentInputConnection ?: return
+        isInternalComposingUpdate = true
+        try {
+            ic.setComposingText("", 1)
+            ic.finishComposingText()
+        } finally {
+            isInternalComposingUpdate = false
+        }
+    }
+
     private fun onCharPressed(ch: String) {
-        if (isSymbolMode || (ch.length == 1 && !ch[0].isLetter())) {
-            flushComposingRaw()
+        if (isDirectLatinField) {
             commitTextDirect(ch)
+            if (isShiftOn && ch.length == 1 && ch[0].isLetter()) {
+                isShiftOn = false
+                refreshKeyboardColorsAndKeys()
+            }
             return
         }
+
+        if (!isSymbolMode && isT9Mode && isChineseMode && ch.length == 1 && ch[0] in '2'..'9') {
+            composingBuffer.append(ch)
+            syncComposingToIc()
+            updateCandidates()
+            return
+        }
+
+        if (!isSymbolMode && !isT9Mode && isChineseMode && ch == "'" && composingBuffer.isNotEmpty()) {
+            if (!composingBuffer.endsWith("'")) {
+                composingBuffer.append("'")
+                syncComposingToIc()
+                updateCandidates()
+            }
+            return
+        }
+
+        if (isSymbolMode || (ch.length == 1 && !ch[0].isLetter())) {
+            commitPunctuationWithComposing(ch)
+            return
+        }
+
         if (isChineseMode) {
             composingBuffer.append(ch.lowercase())
-            if (isShiftOn) {
-                isShiftOn = false
-                refreshKeyboardColorsAndKeys()
-            }
-            updateCandidates()
         } else {
             composingBuffer.append(ch)
-            if (isShiftOn) {
-                isShiftOn = false
-                refreshKeyboardColorsAndKeys()
-            }
-            updateCandidates()
         }
+        if (isShiftOn) {
+            isShiftOn = false
+            refreshKeyboardColorsAndKeys()
+        }
+        syncComposingToIc()
+        updateCandidates()
+    }
+
+    private fun commitPunctuationWithComposing(punct: String) {
+        if (composingBuffer.isNotEmpty()) {
+            if (isChineseMode) {
+                val top = computeCurrentCandidates().firstOrNull { it.score < 90f }
+                if (top != null) {
+                    commitCandidate(top, allowPartialOnly = false)
+                } else {
+                    flushComposingRaw()
+                }
+            } else {
+                flushComposingRaw()
+            }
+        }
+        commitTextDirect(punct)
     }
 
     private fun onBackspace() {
         if (composingBuffer.isNotEmpty()) {
             composingBuffer.deleteCharAt(composingBuffer.length - 1)
+            isInternalComposingUpdate = true
+            try {
+                val ic = currentInputConnection
+                if (composingBuffer.isNotEmpty()) {
+                    ic?.setComposingText(composingBuffer.toString(), 1)
+                } else {
+                    ic?.setComposingText("", 1)
+                    ic?.finishComposingText()
+                }
+            } finally {
+                isInternalComposingUpdate = false
+            }
             updateCandidates()
         } else {
             val ic = currentInputConnection ?: return
             ic.deleteSurroundingText(1, 0)
-            if (lastCommittedText.isNotEmpty()) {
+            if (!isPasswordField && lastCommittedText.isNotEmpty()) {
                 lastCommittedText = lastCommittedText.dropLast(1)
             }
             updateCandidates()
@@ -539,11 +1559,27 @@ class ZhiJianInputMethodService : InputMethodService() {
             return
         }
         val ic = currentInputConnection ?: return
-        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
-        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+        val handled = when (currentImeAction) {
+            EditorInfo.IME_ACTION_SEARCH,
+            EditorInfo.IME_ACTION_SEND,
+            EditorInfo.IME_ACTION_NEXT,
+            EditorInfo.IME_ACTION_GO,
+            EditorInfo.IME_ACTION_DONE -> ic.performEditorAction(currentImeAction)
+            else -> false
+        }
+        if (!handled) {
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+        }
+    }
+
+    private fun clearPendingAutoPhrase() {
+        pendingPhrasePinyin.clear()
+        pendingPhraseText.clear()
     }
 
     private fun flushComposingRaw() {
+        clearPendingAutoPhrase()
         if (composingBuffer.isEmpty()) return
         val raw = composingBuffer.toString()
         composingBuffer.clear()
@@ -551,27 +1587,134 @@ class ZhiJianInputMethodService : InputMethodService() {
     }
 
     private fun commitTextDirect(text: String) {
-        currentInputConnection?.commitText(text, 1)
-        lastCommittedText = (lastCommittedText + text).takeLast(24)
+        clearPendingAutoPhrase()
+        val paired = if (!isPasswordField) KeySwipeSymbols.resolveAutoPair(text) else null
+        val output = paired?.first ?: text
+        val moveBack = paired?.second ?: 0
+        isInternalComposingUpdate = true
+        try {
+            val ic = currentInputConnection
+            if (ic != null) {
+                if (moveBack > 0) {
+                    ic.beginBatchEdit()
+                    try {
+                        ic.commitText(output, 1)
+                        val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
+                        if (extracted != null && extracted.selectionStart >= moveBack) {
+                            val target = extracted.selectionStart - moveBack
+                            ic.setSelection(target, target)
+                        } else {
+                            repeat(moveBack) {
+                                ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT))
+                                ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_LEFT))
+                            }
+                        }
+                    } finally {
+                        ic.endBatchEdit()
+                    }
+                } else {
+                    ic.commitText(output, 1)
+                }
+            }
+        } finally {
+            isInternalComposingUpdate = false
+        }
+        if (!isPasswordField && !isDirectLatinField) {
+            lastCommittedText = (lastCommittedText + output).takeLast(24)
+        }
         updateCandidates()
     }
 
-    private fun commitCandidate(item: CandidateItem) {
+    private fun commitCandidate(item: CandidateItem, allowPartialOnly: Boolean = true) {
         val raw = composingBuffer.toString()
+        if (item.isPrediction && item.text.startsWith("@") && item.matchedInput.isNotEmpty()) {
+            composingBuffer.clear()
+            clearPendingAutoPhrase()
+            val completion = raw + item.matchedInput
+            isInternalComposingUpdate = true
+            try {
+                currentInputConnection?.commitText(completion, 1)
+            } finally {
+                isInternalComposingUpdate = false
+            }
+            if (!isPasswordField && !isDirectLatinField) {
+                lastCommittedText = (lastCommittedText + completion).takeLast(24)
+            }
+            updateCandidates()
+            return
+        }
+        val trimmedRaw = raw.trim()
+        val consumed = if (allowPartialOnly) item.consumedLength else 0
+        val remaining = if (consumed in 1 until trimmedRaw.length) {
+            trimmedRaw.substring(consumed).trimStart('\'')
+        } else {
+            ""
+        }
+        val originalPortion = if (consumed in 1 until trimmedRaw.length) {
+            trimmedRaw.substring(0, consumed)
+        } else {
+            raw
+        }
+
         composingBuffer.clear()
-        val output = if (!isChineseMode && typingPrefs.smartSpace && !item.text.endsWith(" ")) {
+        if (remaining.isNotEmpty()) {
+            composingBuffer.append(remaining)
+        }
+
+        val output = if (!isChineseMode && remaining.isEmpty() && typingPrefs.smartSpace && !item.text.endsWith(" ")) {
             "${item.text} "
         } else {
             item.text
         }
-        currentInputConnection?.commitText(output, 1)
-        lastCommittedText = (lastCommittedText + item.text).takeLast(24)
+        isInternalComposingUpdate = true
+        try {
+            val ic = currentInputConnection
+            ic?.beginBatchEdit()
+            try {
+                ic?.commitText(output, 1)
+                if (remaining.isNotEmpty()) {
+                    ic?.setComposingText(remaining, 1)
+                }
+            } finally {
+                ic?.endBatchEdit()
+            }
+        } finally {
+            isInternalComposingUpdate = false
+        }
+        if (!isPasswordField && !isDirectLatinField) {
+            lastCommittedText = (lastCommittedText + item.text).takeLast(24)
+            val freqTarget = if (allowPartialOnly) item else item.copy(consumedLength = 0)
+            val freqKeys = SmartTypingEngine.resolveFrequencyKeys(raw, freqTarget)
+            if (freqKeys.isNotEmpty()) {
+                wordFrequencyStore.recordSelection(freqKeys, item.text)
+            }
+            val cleanStepPy = originalPortion.trim().lowercase().replace("'", "")
+            if (isChineseMode && !item.isPrediction && item.score < 90f && cleanStepPy.all { it in 'a'..'z' }) {
+                if (remaining.isNotEmpty()) {
+                    pendingPhrasePinyin.append(cleanStepPy)
+                    pendingPhraseText.append(item.text)
+                } else if (pendingPhraseText.isNotEmpty()) {
+                    val combinedWord = pendingPhraseText.toString() + item.text
+                    val combinedPy = pendingPhrasePinyin.toString() + cleanStepPy
+                    clearPendingAutoPhrase()
+                    if (combinedWord.length in 2..6 && combinedPy.all { it in 'a'..'z' }) {
+                        wordFrequencyStore.recordSelection(listOf(combinedPy), combinedWord)
+                    }
+                } else {
+                    clearPendingAutoPhrase()
+                }
+            } else {
+                clearPendingAutoPhrase()
+            }
+        } else {
+            clearPendingAutoPhrase()
+        }
 
-        if (item.isAutoFixed && raw.isNotBlank() && item.text != raw) {
+        if (item.isAutoFixed && originalPortion.isNotBlank() && item.text != originalPortion) {
             serviceScope.launch(Dispatchers.IO) {
                 try {
                     dictionaryRepository.logCorrection(
-                        originalInput = raw,
+                        originalInput = originalPortion,
                         correctedText = item.text,
                         source = "系统键盘",
                         reason = item.fixHint ?: "防误触纠错",
@@ -586,21 +1729,33 @@ class ZhiJianInputMethodService : InputMethodService() {
 
     private fun computeCurrentCandidates(): List<CandidateItem> {
         val raw = composingBuffer.toString()
+        if (!isPasswordField) {
+            val beforeCursor = (currentInputConnection?.getTextBeforeCursor(64, 0)?.toString()
+                ?: lastCommittedText) + raw
+            val emailCandidates = SmartTypingEngine.getEmailDomainCandidates(beforeCursor)
+            if (emailCandidates.isNotEmpty()) return emailCandidates
+        }
+        if (isDirectLatinField) return emptyList()
+        val wordFrequencies = wordFrequencyStore.getSnapshot()
+        val importedLexicon = importedLexiconStore.getSnapshot()
         return if (raw.isNotEmpty()) {
             if (isChineseMode) {
                 SmartTypingEngine.getChineseCandidates(
                     rawBuffer = raw,
                     customShortcuts = customShortcuts,
                     prefs = typingPrefs,
-                    isT9 = false,
-                    maxResults = 10,
+                    isT9 = isT9Mode,
+                    maxResults = 36,
+                    wordFrequencies = wordFrequencies,
+                    importedLexicon = importedLexicon,
                 )
             } else {
                 SmartTypingEngine.getEnglishCandidates(
                     currentWord = raw,
                     customShortcuts = customShortcuts,
                     prefs = typingPrefs,
-                    maxResults = 8,
+                    maxResults = 12,
+                    wordFrequencies = wordFrequencies,
                 )
             }
         } else {
@@ -610,19 +1765,30 @@ class ZhiJianInputMethodService : InputMethodService() {
 
     private fun updateCandidates() {
         val raw = composingBuffer.toString()
+        val dark = isDarkMode()
         composingLabel?.apply {
             if (raw.isNotEmpty()) {
-                text = raw
                 visibility = View.VISIBLE
+                text = raw
+                setTextColor(if (dark) Color.parseColor("#93C5FD") else Color.parseColor("#2563EB"))
             } else {
                 visibility = View.GONE
             }
         }
+        quickToolRow?.visibility = if (raw.isEmpty()) View.VISIBLE else View.GONE
+        splitChipView?.visibility = if (isChineseMode && !isSymbolMode && !isT9Mode && !isDirectLatinField &&
+            !isClipboardMode && !isEditCursorMode &&
+            raw.isNotEmpty() && !raw.endsWith("'")
+        ) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
 
         val row = candidatesRow ?: return
         row.removeAllViews()
+        candidatesScroll?.scrollTo(0, 0)
 
-        val dark = isDarkMode()
         val chipBg = if (dark) Color.parseColor("#1E293B") else Color.WHITE
         val chipFixedBg = if (dark) Color.parseColor("#4A2008") else Color.parseColor("#FFEDD5")
         val chipFixedText = if (dark) Color.parseColor("#FED7AA") else Color.parseColor("#9A3412")
@@ -637,35 +1803,95 @@ class ZhiJianInputMethodService : InputMethodService() {
 
             val tv = TextView(this).apply {
                 text = label
-                textSize = 14f
+                textSize = 15f
                 typeface = if (idx == 0) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                val isEmailChip = item.isPrediction && item.text.startsWith("@")
                 setTextColor(
                     when {
                         item.isAutoFixed -> chipFixedText
-                        idx == 0 && raw.isNotEmpty() -> accentText
+                        isEmailChip || (idx == 0 && raw.isNotEmpty()) -> accentText
                         else -> chipText
                     },
                 )
                 gravity = Gravity.CENTER
-                setPadding(dp(12f), dp(4f), dp(12f), dp(4f))
+                setPadding(dp(14f), dp(4f), dp(14f), dp(4f))
                 background = GradientDrawable().apply {
                     setColor(if (item.isAutoFixed) chipFixedBg else chipBg)
-                    cornerRadius = dp(16f).toFloat()
+                    cornerRadius = dp(18f).toFloat()
                 }
                 setOnClickListener {
                     performHaptic(this)
                     commitCandidate(item)
+                }
+                if (!item.isPrediction && item.score < 90f && raw.isNotEmpty()) {
+                    setOnLongClickListener {
+                        performHaptic(this)
+                        showInlineCandidateTuneBar(raw, item)
+                        true
+                    }
+                }
+            }
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(38f),
+            ).apply { marginEnd = dp(6f) }
+            row.addView(tv, lp)
+        }
+    }
+
+    private fun showInlineCandidateTuneBar(raw: String, item: CandidateItem) {
+        val row = candidatesRow ?: return
+        row.removeAllViews()
+        candidatesScroll?.scrollTo(0, 0)
+        val dark = isDarkMode()
+        val pinBg = if (dark) Color.parseColor("#1D4ED8") else Color.parseColor("#2563EB")
+        val blockBg = if (dark) Color.parseColor("#7F1D1D") else Color.parseColor("#FEE2E2")
+        val blockText = if (dark) Color.parseColor("#FECACA") else Color.parseColor("#991B1B")
+        val cancelBg = if (dark) Color.parseColor("#1E293B") else Color.WHITE
+        val cancelText = if (dark) Color.parseColor("#E2E8F0") else Color.parseColor("#334155")
+        val keys = SmartTypingEngine.resolveFrequencyKeys(raw, item)
+
+        fun addChip(label: String, bg: Int, fg: Int, onClick: () -> Unit) {
+            val chip = TextView(this).apply {
+                text = label
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(fg)
+                gravity = Gravity.CENTER
+                setPadding(dp(12f), dp(4f), dp(12f), dp(4f))
+                background = GradientDrawable().apply {
+                    setColor(bg)
+                    cornerRadius = dp(16f).toFloat()
+                }
+                setOnClickListener {
+                    performHaptic(this)
+                    onClick()
                 }
             }
             val lp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 dp(34f),
             ).apply { marginEnd = dp(6f) }
-            row.addView(tv, lp)
+            row.addView(chip, lp)
+        }
+
+        addChip("置顶「${item.text}」", pinBg, Color.WHITE) {
+            if (keys.isNotEmpty()) wordFrequencyStore.pinWord(keys, item.text)
+            Toast.makeText(this, "已将「${item.text}」设为首选置顶", Toast.LENGTH_SHORT).show()
+            updateCandidates()
+        }
+        addChip("屏蔽「${item.text}」", blockBg, blockText) {
+            if (keys.isNotEmpty()) wordFrequencyStore.suppressWord(keys, item.text)
+            Toast.makeText(this, "已屏蔽「${item.text}」，可在 词库→词频 恢复", Toast.LENGTH_SHORT).show()
+            updateCandidates()
+        }
+        addChip("取消", cancelBg, cancelText) {
+            updateCandidates()
         }
     }
 
     private fun triggerAiCorrectionOnCursor() {
+        if (isPasswordField) return
         val ic = currentInputConnection ?: return
         val before = ic.getTextBeforeCursor(120, 0)?.toString().orEmpty()
         val combined = (before + composingBuffer.toString()).trim()
@@ -680,11 +1906,31 @@ class ZhiJianInputMethodService : InputMethodService() {
             try {
                 val result = aiRepository.correctText(combined)
                 if (result.hasChanges && result.correctedText.isNotBlank()) {
-                    if (before.isNotEmpty()) {
-                        ic.deleteSurroundingText(before.length, 0)
+                    val activeIc = currentInputConnection ?: return@launch
+                    val currentBefore = activeIc.getTextBeforeCursor(before.length, 0)?.toString().orEmpty()
+                    if (before.isNotEmpty() && currentBefore != before) {
+                        Toast.makeText(
+                            this@ZhiJianInputMethodService,
+                            "光标位置已变化，已取消自动替换",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        return@launch
                     }
-                    composingBuffer.clear()
-                    ic.commitText(result.correctedText, 1)
+                    isInternalComposingUpdate = true
+                    try {
+                        activeIc.beginBatchEdit()
+                        try {
+                            if (before.isNotEmpty()) {
+                                activeIc.deleteSurroundingText(before.length, 0)
+                            }
+                            composingBuffer.clear()
+                            activeIc.commitText(result.correctedText, 1)
+                        } finally {
+                            activeIc.endBatchEdit()
+                        }
+                    } finally {
+                        isInternalComposingUpdate = false
+                    }
                     lastCommittedText = result.correctedText.takeLast(24)
                     dictionaryRepository.logCorrection(
                         originalInput = combined,
@@ -710,7 +1956,7 @@ class ZhiJianInputMethodService : InputMethodService() {
                 Log.e(TAG, "IME AI correction failed", e)
                 Toast.makeText(
                     this@ZhiJianInputMethodService,
-                    "AI 纠错失败：${e.localizedMessage ?: "请先打开主应用初始化"}",
+                    "AI 纠错失败：${e.localizedMessage ?: "请先在主应用配置 API Key"}",
                     Toast.LENGTH_LONG,
                 ).show()
             } finally {
@@ -720,7 +1966,506 @@ class ZhiJianInputMethodService : InputMethodService() {
         }
     }
 
+    private fun buildClipboardPanel(
+        body: LinearLayout,
+        panelHeight: Int,
+        keyBg: Int,
+        funcBg: Int,
+        keyText: Int,
+        subTextColor: Int,
+        accentText: Int,
+        dark: Boolean,
+    ) {
+        val entries = clipboardStore.getSnapshot()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                panelHeight.coerceAtLeast(dp(150f)),
+            )
+            setPadding(dp(4f), dp(4f), dp(4f), 0)
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(42f),
+            ).apply { bottomMargin = dp(6f) }
+        }
+        val backBtn = TextView(this).apply {
+            text = "← 返回键盘"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(keyText)
+            gravity = Gravity.CENTER
+            setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
+            background = GradientDrawable().apply {
+                setColor(funcBg)
+                cornerRadius = dp(10f).toFloat()
+            }
+            setOnClickListener {
+                performHaptic(this)
+                isClipboardMode = false
+                refreshKeyboardColorsAndKeys()
+            }
+        }
+        header.addView(backBtn)
+
+        val title = TextView(this).apply {
+            text = "剪贴板 · ${entries.size} 条"
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(keyText)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        header.addView(title)
+
+        val hasUnpinned = entries.any { !it.isPinned }
+        val clearBg = if (dark) Color.parseColor("#7F1D1D") else Color.parseColor("#FEE2E2")
+        val clearFg = if (dark) Color.parseColor("#FECACA") else Color.parseColor("#991B1B")
+        val clearBtn = TextView(this).apply {
+            text = "清空"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(if (hasUnpinned) clearFg else subTextColor)
+            gravity = Gravity.CENTER
+            setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
+            background = GradientDrawable().apply {
+                setColor(if (hasUnpinned) clearBg else funcBg)
+                cornerRadius = dp(10f).toFloat()
+            }
+            isEnabled = hasUnpinned
+            setOnClickListener {
+                performHaptic(this)
+                clipboardStore.clearUnpinned()
+                refreshKeyboardColorsAndKeys()
+            }
+        }
+        header.addView(clearBtn)
+        container.addView(header)
+
+        if (entries.isEmpty()) {
+            val empty = TextView(this).apply {
+                text = "剪贴板为空\n复制或剪切文字后会自动保存在这里"
+                textSize = 13.5f
+                setTextColor(subTextColor)
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f,
+                )
+            }
+            container.addView(empty)
+        } else {
+            val scroll = ScrollView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f,
+                )
+            }
+            val list = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
+            }
+            for (entry in entries) {
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(48f)
+                    setPadding(dp(12f), dp(6f), dp(4f), dp(6f))
+                    background = GradientDrawable().apply {
+                        setColor(keyBg)
+                        cornerRadius = dp(10f).toFloat()
+                        if (entry.isPinned) setStroke(dp(1f), accentText)
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { bottomMargin = dp(6f) }
+                    setOnClickListener {
+                        performHaptic(this)
+                        commitTextDirect(entry.text)
+                        clipboardStore.capture(entry.text)
+                        updateCandidates()
+                    }
+                }
+                val textView = TextView(this).apply {
+                    text = if (entry.isPinned) "📌 ${entry.text}" else entry.text
+                    textSize = 14.5f
+                    setTextColor(keyText)
+                    maxLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                card.addView(textView)
+
+                val pinBtn = TextView(this).apply {
+                    text = if (entry.isPinned) "取消" else "置顶"
+                    textSize = 11.5f
+                    setTextColor(if (entry.isPinned) accentText else subTextColor)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(8f), dp(8f), dp(8f), dp(8f))
+                    setOnClickListener {
+                        performHaptic(this)
+                        clipboardStore.togglePin(entry.id)
+                        refreshKeyboardColorsAndKeys()
+                    }
+                }
+                card.addView(pinBtn)
+
+                val delBtn = TextView(this).apply {
+                    text = "删"
+                    textSize = 12f
+                    setTextColor(subTextColor)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
+                    setOnClickListener {
+                        performHaptic(this)
+                        clipboardStore.delete(entry.id)
+                        refreshKeyboardColorsAndKeys()
+                    }
+                }
+                card.addView(delBtn)
+
+                list.addView(card)
+            }
+            scroll.addView(list)
+            container.addView(scroll)
+        }
+        body.addView(container)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildEditCursorPanel(
+        body: LinearLayout,
+        keyHeight: Int,
+        keyBg: Int,
+        keyShadow: Int,
+        funcBg: Int,
+        funcShadow: Int,
+        accentBg: Int,
+        accentShadow: Int,
+        activeBg: Int,
+        keyText: Int,
+        accentText: Int,
+    ) {
+        val actionHeight = (keyHeight * 0.88f).toInt().coerceAtLeast(dp(36f))
+        val dpadHeight = (keyHeight * 1.02f).toInt().coerceAtLeast(dp(40f))
+
+        // Row 1: Select / Select All / Copy / Cut / Paste
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(4f) }
+        }
+        topRow.addView(
+            makeKeyView(
+                label = if (isSelectMode) "选择中" else "选择",
+                weight = 1.15f,
+                heightPx = actionHeight,
+                bg = if (isSelectMode) accentBg else funcBg,
+                shadow = if (isSelectMode) accentShadow else funcShadow,
+                textColor = if (isSelectMode) Color.WHITE else keyText,
+                textSizeSp = 13.5f,
+            ) {
+                isSelectMode = !isSelectMode
+                refreshKeyboardColorsAndKeys()
+            },
+        )
+        topRow.addView(
+            makeKeyView(
+                label = "全选",
+                weight = 1f,
+                heightPx = actionHeight,
+                bg = funcBg,
+                shadow = funcShadow,
+                textColor = keyText,
+                textSizeSp = 13.5f,
+            ) {
+                currentInputConnection?.performContextMenuAction(android.R.id.selectAll)
+            },
+        )
+        if (!isPasswordField) {
+            topRow.addView(
+                makeKeyView(
+                    label = "复制",
+                    weight = 1f,
+                    heightPx = actionHeight,
+                    bg = funcBg,
+                    shadow = funcShadow,
+                    textColor = keyText,
+                    textSizeSp = 13.5f,
+                ) {
+                    performCopyAction()
+                },
+            )
+            topRow.addView(
+                makeKeyView(
+                    label = "剪切",
+                    weight = 1f,
+                    heightPx = actionHeight,
+                    bg = funcBg,
+                    shadow = funcShadow,
+                    textColor = keyText,
+                    textSizeSp = 13.5f,
+                ) {
+                    performCutAction()
+                },
+            )
+        }
+        topRow.addView(
+            makeKeyView(
+                label = "粘贴",
+                weight = 1f,
+                heightPx = actionHeight,
+                bg = funcBg,
+                shadow = funcShadow,
+                textColor = accentText,
+                textSizeSp = 13.5f,
+            ) {
+                performPasteLatest()
+            },
+        )
+        body.addView(topRow)
+
+        fun makeArrowRepeatKey(label: String, keyCode: Int, weight: Float): View {
+            val view = makeKeyView(
+                label = label,
+                weight = weight,
+                heightPx = dpadHeight,
+                bg = if (isSelectMode) activeBg else keyBg,
+                shadow = if (isSelectMode) accentBg else keyShadow,
+                textColor = if (isSelectMode) accentText else keyText,
+                textSizeSp = 24f,
+            ) {
+                sendCursorKeyEvent(keyCode)
+            }
+            view.setOnClickListener(null)
+            view.setOnTouchListener { v, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        performHaptic(v)
+                        sendCursorKeyEvent(keyCode)
+                        startRepeatArrow(keyCode)
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        stopRepeatArrow()
+                        true
+                    }
+                    else -> false
+                }
+            }
+            return view
+        }
+
+        // Middle: D-pad + Backspace/Enter
+        val middle = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(5f) }
+        }
+        val dpadCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 3.1f)
+        }
+        val upRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        upRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        upRow.addView(makeArrowRepeatKey("↑", KeyEvent.KEYCODE_DPAD_UP, 1.2f))
+        upRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        dpadCol.addView(upRow)
+
+        val lrdRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(5f) }
+        }
+        lrdRow.addView(makeArrowRepeatKey("←", KeyEvent.KEYCODE_DPAD_LEFT, 1f))
+        lrdRow.addView(makeArrowRepeatKey("↓", KeyEvent.KEYCODE_DPAD_DOWN, 1.2f))
+        lrdRow.addView(makeArrowRepeatKey("→", KeyEvent.KEYCODE_DPAD_RIGHT, 1f))
+        dpadCol.addView(lrdRow)
+        middle.addView(dpadCol)
+
+        val sideCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f).apply {
+                marginStart = dp(4f)
+            }
+        }
+        sideCol.addView(
+            makeBackspaceKeyView(
+                weight = 0f,
+                heightPx = dpadHeight,
+                bg = funcBg,
+                shadow = funcShadow,
+                textColor = keyText,
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dpadHeight)
+            },
+        )
+        sideCol.addView(
+            makeKeyView(
+                label = enterActionLabel(),
+                weight = 0f,
+                heightPx = dpadHeight,
+                bg = accentBg,
+                shadow = accentShadow,
+                textColor = Color.WHITE,
+                textSizeSp = 15f,
+            ) {
+                onEnterPressed()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dpadHeight).apply {
+                    topMargin = dp(5f)
+                }
+            },
+        )
+        middle.addView(sideCol)
+        body.addView(middle)
+
+        // Bottom row: Home / Back to keyboard / End
+        val bottomRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(5f) }
+        }
+        bottomRow.addView(
+            makeKeyView(
+                label = "行首",
+                weight = 1f,
+                heightPx = actionHeight,
+                bg = funcBg,
+                shadow = funcShadow,
+                textColor = keyText,
+                textSizeSp = 14f,
+            ) {
+                sendCursorKeyEvent(KeyEvent.KEYCODE_MOVE_HOME)
+            },
+        )
+        bottomRow.addView(
+            makeKeyView(
+                label = "← 返回键盘",
+                weight = 2f,
+                heightPx = actionHeight,
+                bg = funcBg,
+                shadow = funcShadow,
+                textColor = keyText,
+                textSizeSp = 15f,
+            ) {
+                isEditCursorMode = false
+                isSelectMode = false
+                refreshKeyboardColorsAndKeys()
+            },
+        )
+        bottomRow.addView(
+            makeKeyView(
+                label = "行尾",
+                weight = 1f,
+                heightPx = actionHeight,
+                bg = funcBg,
+                shadow = funcShadow,
+                textColor = keyText,
+                textSizeSp = 14f,
+            ) {
+                sendCursorKeyEvent(KeyEvent.KEYCODE_MOVE_END)
+            },
+        )
+        body.addView(bottomRow)
+    }
+
+    private fun sendCursorKeyEvent(keyCode: Int) {
+        val ic = currentInputConnection ?: return
+        val meta = if (isSelectMode) {
+            KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+        } else {
+            0
+        }
+        val now = System.currentTimeMillis()
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, meta))
+        ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, meta))
+    }
+
+    private fun startRepeatArrow(keyCode: Int) {
+        stopRepeatArrow()
+        repeatKeyCode = keyCode
+        mainHandler.postDelayed(repeatKeyRunnable, REPEAT_ARROW_INITIAL_DELAY_MS)
+    }
+
+    private fun stopRepeatArrow() {
+        repeatKeyCode = null
+        mainHandler.removeCallbacks(repeatKeyRunnable)
+    }
+
+    private fun performCopyAction() {
+        if (isPasswordField) return
+        val ic = currentInputConnection ?: return
+        val ok = ic.performContextMenuAction(android.R.id.copy)
+        if (ok) {
+            mainHandler.postDelayed({
+                if (!isPasswordField) clipboardStore.syncFromSystemClipboard()
+            }, 120L)
+            Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "请先选中文字再复制", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun performCutAction() {
+        if (isPasswordField) return
+        val ic = currentInputConnection ?: return
+        val ok = ic.performContextMenuAction(android.R.id.cut)
+        if (ok) {
+            mainHandler.postDelayed({
+                if (!isPasswordField) clipboardStore.syncFromSystemClipboard()
+            }, 120L)
+            Toast.makeText(this, "已剪切", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "请先选中文字再剪切", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun performPasteLatest() {
+        val ic = currentInputConnection ?: return
+        val synced = if (!isPasswordField) clipboardStore.syncFromSystemClipboard() else null
+        val fallback = if (!isPasswordField) clipboardStore.getSnapshot().firstOrNull()?.text else null
+        val pasted = ic.performContextMenuAction(android.R.id.paste)
+        if (!pasted) {
+            val text = synced ?: fallback
+            if (!text.isNullOrEmpty()) {
+                commitTextDirect(text)
+            } else {
+                Toast.makeText(this, "剪贴板为空", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     companion object {
         private const val TAG = "ZhiJianIME"
+        private const val REPEAT_DELETE_INITIAL_DELAY_MS = 380L
+        private const val REPEAT_DELETE_INTERVAL_MS = 55L
+        private const val REPEAT_ARROW_INITIAL_DELAY_MS = 340L
+        private const val REPEAT_ARROW_INTERVAL_MS = 80L
     }
 }

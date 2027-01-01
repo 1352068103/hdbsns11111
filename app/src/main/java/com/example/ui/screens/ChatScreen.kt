@@ -262,7 +262,7 @@ fun ChatScreen(
                     }
                 }
 
-                if (modelFetchState is ModelFetchState.Error) {
+                if (modelFetchState is ModelFetchState.Error && modelFetchState.provider == aiProvider) {
                     Text(
                         text = modelFetchState.message,
                         style = MaterialTheme.typography.labelSmall,

@@ -79,17 +79,37 @@ class PrefsManager(context: Context) {
         _savedKeyGroups.value = loadSavedKeyGroups()
     }
 
-    private fun loadSavedKeyGroups(): Set<String> =
-        AiProvider.entries
+    private fun loadSavedKeyGroups(): Set<String> {
+        val staleKeys = mutableListOf<String>()
+        val validGroups = AiProvider.entries
             .map { it.keyGroup }
             .distinct()
             .filter { group ->
-                !prefs.getString(apiKeyPrefName(group), null).isNullOrBlank()
+                val prefKey = apiKeyPrefName(group)
+                val raw = prefs.getString(prefKey, null)
+                if (raw.isNullOrBlank()) {
+                    false
+                } else if (LocalSecretCipher.decrypt(raw).isNotBlank()) {
+                    true
+                } else {
+                    staleKeys.add(prefKey)
+                    false
+                }
             }
             .toSet()
+        if (staleKeys.isNotEmpty()) {
+            prefs.edit().apply {
+                staleKeys.forEach { remove(it) }
+            }.apply()
+        }
+        return validGroups
+    }
 
     fun readModelName(provider: AiProvider): String =
-        _customModels.value[provider.name]?.takeIf { it.isNotBlank() } ?: provider.modelName
+        prefs.getString(customModelPrefName(provider.name), null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: provider.modelName
 
     fun setCustomModel(provider: AiProvider, modelId: String?) {
         val trimmed = modelId?.trim().orEmpty()
@@ -120,7 +140,7 @@ class PrefsManager(context: Context) {
         hapticFeedback = prefs.getBoolean(KEY_HAPTIC, true),
         keyPopup = prefs.getBoolean(KEY_KEY_POPUP, true),
         showNumberRow = prefs.getBoolean(KEY_NUMBER_ROW, false),
-        keyHeightScale = prefs.getFloat(KEY_HEIGHT_SCALE, 1.0f).coerceIn(0.86f, 1.18f),
+        keyHeightScale = prefs.getFloat(KEY_HEIGHT_SCALE, 1.0f).coerceIn(0.85f, 1.40f),
     )
 
     fun updateTypingPrefs(transform: (TypingPreferences) -> TypingPreferences) {
@@ -136,6 +156,8 @@ class PrefsManager(context: Context) {
             .apply()
         _typingPrefs.value = next
     }
+
+    fun readPreferT9(): Boolean = prefs.getBoolean(KEY_PREFER_T9, false)
 
     fun setPreferT9(t9: Boolean) {
         prefs.edit().putBoolean(KEY_PREFER_T9, t9).apply()

@@ -35,6 +35,7 @@ data class NovelWorkspaceState(
     val activeChapterId: String,
     val characterShortcuts: List<CharacterShortcut>,
     val quickPunctuations: List<PunctuationShortcut>,
+    val syncVersion: Long = 0L,
 ) {
     val activeChapter: NovelChapter
         get() = chapters.firstOrNull { it.id == activeChapterId } ?: chapters.first()
@@ -73,21 +74,37 @@ class NovelPrefsStore(context: Context) {
     fun appendToActiveChapter(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
-        val current = _state.value.activeChapter
-        val nextBody = if (current.body.isBlank()) {
+        val current = _state.value
+        val active = current.activeChapter
+        val nextBody = if (active.body.isBlank()) {
             trimmed
         } else {
-            val sep = if (current.body.endsWith("\n")) "\n" else "\n\n"
-            current.body + sep + trimmed
+            val sep = if (active.body.endsWith("\n")) "\n" else "\n\n"
+            active.body + sep + trimmed
         }
-        updateActiveChapter(body = nextBody)
+        val updatedChapters = current.chapters.map { ch ->
+            if (ch.id == active.id) {
+                ch.copy(body = nextBody, updatedAt = System.currentTimeMillis())
+            } else {
+                ch
+            }
+        }
+        val next = current.copy(
+            chapters = updatedChapters,
+            syncVersion = current.syncVersion + 1L,
+        )
+        saveChapters(updatedChapters, next.activeChapterId)
+        _state.value = next
     }
 
     fun selectChapter(chapterId: String) {
         val current = _state.value
         if (current.chapters.none { it.id == chapterId }) return
         prefs.edit().putString(KEY_ACTIVE_CHAPTER_ID, chapterId).apply()
-        _state.value = current.copy(activeChapterId = chapterId)
+        _state.value = current.copy(
+            activeChapterId = chapterId,
+            syncVersion = current.syncVersion + 1L,
+        )
     }
 
     fun createChapter(title: String = "") {
@@ -101,19 +118,38 @@ class NovelPrefsStore(context: Context) {
         )
         val nextChapters = current.chapters + created
         saveChapters(nextChapters, created.id)
-        _state.value = current.copy(chapters = nextChapters, activeChapterId = created.id)
+        _state.value = current.copy(
+            chapters = nextChapters,
+            activeChapterId = created.id,
+            syncVersion = current.syncVersion + 1L,
+        )
     }
 
     fun deleteChapter(chapterId: String) {
         val current = _state.value
         if (current.chapters.size <= 1) {
-            updateActiveChapter(title = "第一章", body = "")
+            val resetChapter = current.activeChapter.copy(
+                title = "第一章",
+                body = "",
+                updatedAt = System.currentTimeMillis(),
+            )
+            val nextChapters = listOf(resetChapter)
+            saveChapters(nextChapters, resetChapter.id)
+            _state.value = current.copy(
+                chapters = nextChapters,
+                activeChapterId = resetChapter.id,
+                syncVersion = current.syncVersion + 1L,
+            )
             return
         }
         val nextChapters = current.chapters.filterNot { it.id == chapterId }
         val nextActive = if (current.activeChapterId == chapterId) nextChapters.first().id else current.activeChapterId
         saveChapters(nextChapters, nextActive)
-        _state.value = current.copy(chapters = nextChapters, activeChapterId = nextActive)
+        _state.value = current.copy(
+            chapters = nextChapters,
+            activeChapterId = nextActive,
+            syncVersion = current.syncVersion + 1L,
+        )
     }
 
     fun upsertCharacterShortcut(id: String?, label: String, name: String) {
@@ -328,7 +364,7 @@ class NovelPrefsStore(context: Context) {
             PunctuationShortcut("p_dash", "——", "——"),
             PunctuationShortcut("p_semi", "；", "；"),
             PunctuationShortcut("p_colon", "：", "："),
-            PunctuationShortcut("p_corner", "「」", "「」", cursorBack = 1),
+            PunctuationShortcut("p_bracket", "【】", "【】", cursorBack = 1),
             PunctuationShortcut("p_paren", "（）", "（）", cursorBack = 1),
             PunctuationShortcut("p_enum", "、", "、"),
             PunctuationShortcut("p_para", "↵缩进", "\n　　"),

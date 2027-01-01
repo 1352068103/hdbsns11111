@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -40,17 +43,26 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material.icons.filled.VerticalAlignTop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,6 +86,8 @@ import com.example.engine.TypingPreferences
 import com.example.ui.LastFixBanner
 import com.example.ui.TypingLabState
 import com.example.ui.components.TactileComposeKeyboard
+import com.example.data.ClipboardEntry
+import com.example.ui.CursorDirection
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalKeyboardColors
 
@@ -91,6 +105,9 @@ fun TypingLabScreen(
     onToggleT9: () -> Unit,
     onToggleSymbols: () -> Unit,
     onCandidateClick: (CandidateItem) -> Unit,
+    onPinCandidate: (CandidateItem) -> Unit = {},
+    onBoostCandidate: (CandidateItem) -> Unit = {},
+    onSuppressCandidate: (CandidateItem) -> Unit = {},
     onQuickDemoClick: (PinyinLexicon.QuickDemo) -> Unit,
     onSampleSentenceClick: (String) -> Unit,
     onAppendPhrase: (String) -> Unit,
@@ -100,49 +117,73 @@ fun TypingLabScreen(
     onDismissAiCorrection: () -> Unit,
     onDismissAiPrediction: () -> Unit,
     onClearDraft: () -> Unit,
+    clipboardEntries: List<ClipboardEntry> = emptyList(),
+    onOpenClipboard: () -> Unit = {},
+    onOpenEditCursor: () -> Unit = {},
+    onBackToKeyboard: () -> Unit = {},
+    onQuickPaste: () -> String? = { null },
+    onPasteClipboardText: (String) -> Unit = {},
+    onToggleClipboardPin: (String) -> Unit = {},
+    onDeleteClipboardEntry: (String) -> Unit = {},
+    onClearUnpinnedClipboard: () -> Unit = {},
+    onMoveCursor: (CursorDirection) -> Unit = {},
+    onToggleSelectMode: () -> Unit = {},
+    onSelectAll: () -> Unit = {},
+    onCopy: () -> String? = { null },
+    onCut: () -> String? = { null },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val kb = LocalKeyboardColors.current
+    var tuningCandidate by remember { mutableStateOf<CandidateItem?>(null) }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        // Upper interactive workspace
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            // Header row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val isCompactHeight = maxHeight < 500.dp
+        val maxKeyboardHeight = if (isCompactHeight) {
+            (maxHeight - 86.dp).coerceAtLeast(180.dp)
+        } else {
+            (maxHeight * 0.58f).coerceAtLeast(280.dp)
+        }
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Upper interactive workspace
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = if (isCompactHeight) 4.dp else 10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 4.dp else 10.dp),
             ) {
-                Column {
-                    Text(
-                        text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
+                if (!isCompactHeight) {
+                    // Header row
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.tertiary),
-                        )
-                        Text(
-                            text = "本地离线拼音 + $aiProviderName",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                        Column {
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MaterialTheme.colorScheme.onBackground,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.tertiary),
+                                )
+                                Text(
+                                    text = "本地离线拼音 + $aiProviderName",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -179,6 +220,7 @@ fun TypingLabScreen(
                     }
                 }
             }
+            }
 
             // Live Drafting Canvas Card
             Surface(
@@ -200,37 +242,67 @@ fun TypingLabScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
+                        .padding(if (isCompactHeight) 8.dp else 16.dp),
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(108.dp),
+                            .height(if (isCompactHeight) 44.dp else 108.dp),
                     ) {
                         if (state.committedText.isEmpty() && state.composingBuffer.isEmpty()) {
                             Text(
-                                text = "用下方键盘极速打字试试！\n现在已内置完整 400+ 标准拼音音节与防误触纠错（比如 mao → 猫/毛，jintain → 今天）。",
+                                text = if (isCompactHeight) "用下方键盘打字试试…" else "用下方键盘极速打字试试！\n现在已内置完整 400+ 标准拼音音节与防误触纠错（比如 mao → 猫/毛，jintain → 今天）。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 lineHeight = 22.sp,
                             )
                         } else {
+                            val cursorPos = (state.committedText.length - state.cursorBackFromEnd)
+                                .coerceIn(0, state.committedText.length)
+                            val selRange = state.activeSelectionRange()
                             val annotated = buildAnnotatedString {
-                                append(state.committedText)
-                                if (state.composingBuffer.isNotEmpty()) {
+                                if (selRange != null && state.composingBuffer.isEmpty()) {
+                                    val (selStart, selEnd) = selRange
+                                    append(state.committedText.substring(0, selStart))
+                                    if (cursorPos == selStart) {
+                                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)) {
+                                            append("▏")
+                                        }
+                                    }
                                     withStyle(
                                         SpanStyle(
-                                            color = MaterialTheme.colorScheme.primary,
-                                            textDecoration = TextDecoration.Underline,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontFamily = JetBrainsMono,
+                                            background = MaterialTheme.colorScheme.primaryContainer,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                                         ),
                                     ) {
-                                        append(state.composingBuffer)
+                                        append(state.committedText.substring(selStart, selEnd))
                                     }
-                                }
-                                withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)) {
-                                    append("▏")
+                                    if (cursorPos == selEnd) {
+                                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)) {
+                                            append("▏")
+                                        }
+                                    }
+                                    append(state.committedText.substring(selEnd))
+                                } else {
+                                    val beforeCursor = state.committedText.substring(0, cursorPos)
+                                    val afterCursor = state.committedText.substring(cursorPos)
+                                    append(beforeCursor)
+                                    if (state.composingBuffer.isNotEmpty()) {
+                                        withStyle(
+                                            SpanStyle(
+                                                color = MaterialTheme.colorScheme.primary,
+                                                textDecoration = TextDecoration.Underline,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFamily = JetBrainsMono,
+                                            ),
+                                        ) {
+                                            append(state.composingBuffer)
+                                        }
+                                    }
+                                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)) {
+                                        append("▏")
+                                    }
+                                    append(afterCursor)
                                 }
                             }
                             Text(
@@ -528,8 +600,6 @@ fun TypingLabScreen(
             layoutMode = state.layoutMode,
             isShiftOn = state.isShiftOn,
             prefs = prefs,
-            isAiCorrecting = state.aiCorrectionState is AiTaskState.Loading,
-            isAiPredicting = state.aiPredictionState is AiTaskState.Loading,
             onKeyPress = onKeyPress,
             onBackspace = onBackspace,
             onSpace = onSpace,
@@ -539,10 +609,143 @@ fun TypingLabScreen(
             onToggleT9 = onToggleT9,
             onToggleSymbols = onToggleSymbols,
             onCandidateClick = onCandidateClick,
-            onAiCorrectClick = onAiCorrectClick,
-            onAiPredictClick = onAiPredictClick,
+            onCandidateLongClick = { item ->
+                if (!item.isPrediction && item.score < 90f && state.composingBuffer.isNotEmpty()) {
+                    tuningCandidate = item
+                }
+            },
+            clipboardEntries = clipboardEntries,
+            isSelectMode = state.isSelectMode,
+            hasSelection = state.activeSelectionRange() != null,
+            onOpenClipboard = onOpenClipboard,
+            onOpenEditCursor = onOpenEditCursor,
+            onBackToKeyboard = onBackToKeyboard,
+            onQuickPaste = {
+                val pasted = onQuickPaste()
+                if (pasted.isNullOrEmpty()) {
+                    Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onPasteClipboardText = { text ->
+                onPasteClipboardText(text)
+            },
+            onToggleClipboardPin = onToggleClipboardPin,
+            onDeleteClipboardEntry = onDeleteClipboardEntry,
+            onClearUnpinnedClipboard = onClearUnpinnedClipboard,
+            onMoveCursor = onMoveCursor,
+            onToggleSelectMode = onToggleSelectMode,
+            onSelectAll = onSelectAll,
+            onCopy = {
+                val copied = onCopy()
+                Toast.makeText(
+                    context,
+                    if (copied.isNullOrEmpty()) "没有可复制的内容" else "已复制（${copied.length} 字）",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            },
+            onCut = {
+                val cut = onCut()
+                Toast.makeText(
+                    context,
+                    if (cut.isNullOrEmpty()) "没有可剪切的内容" else "已剪切（${cut.length} 字）",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            },
+            maxKeyboardHeight = maxKeyboardHeight,
+        )
+        }
+    }
+
+    tuningCandidate?.let { target ->
+        CandidateTuneDialog(
+            candidate = target,
+            composingBuffer = state.composingBuffer,
+            onPin = {
+                onPinCandidate(target)
+                Toast.makeText(context, "已将「${target.text}」设为首选置顶", Toast.LENGTH_SHORT).show()
+                tuningCandidate = null
+            },
+            onBoost = {
+                onBoostCandidate(target)
+                Toast.makeText(context, "已提高「${target.text}」本地权重", Toast.LENGTH_SHORT).show()
+                tuningCandidate = null
+            },
+            onSuppress = {
+                onSuppressCandidate(target)
+                Toast.makeText(context, "已屏蔽「${target.text}」，可在 词库→词频 恢复", Toast.LENGTH_SHORT).show()
+                tuningCandidate = null
+            },
+            onDismiss = { tuningCandidate = null },
         )
     }
+}
+
+@Composable
+private fun CandidateTuneDialog(
+    candidate: CandidateItem,
+    composingBuffer: String,
+    onPin: () -> Unit,
+    onBoost: () -> Unit,
+    onSuppress: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("调教候选词「${candidate.text}」") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "编码：${candidate.matchedInput.ifBlank { composingBuffer }}\n规则会立即写入本地 UserDB，重启后永久生效。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(
+                    onClick = onPin,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("candidate_tune_pin"),
+                ) {
+                    Icon(Icons.Filled.VerticalAlignTop, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("设为首选置顶")
+                }
+                FilledTonalButton(
+                    onClick = onBoost,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("candidate_tune_boost"),
+                ) {
+                    Icon(Icons.Filled.TrendingUp, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("记忆权重 +1")
+                }
+                OutlinedButton(
+                    onClick = onSuppress,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("candidate_tune_suppress"),
+                ) {
+                    Icon(
+                        Icons.Filled.Block,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("屏蔽此候选词", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
 }
 
 @Composable

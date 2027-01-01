@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -74,6 +76,7 @@ fun SetupScreen(modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -98,7 +101,11 @@ fun SetupScreen(modifier: Modifier = Modifier) {
             icon = Icons.Filled.Settings,
             testTag = "open_ime_settings_button",
             onAction = {
-                context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+                }.onFailure {
+                    Toast.makeText(context, "无法直接打开系统输入法设置，请在系统设置中搜索「输入法」", Toast.LENGTH_LONG).show()
+                }
             },
         )
 
@@ -112,8 +119,12 @@ fun SetupScreen(modifier: Modifier = Modifier) {
             icon = Icons.Filled.SwapHoriz,
             testTag = "switch_ime_button",
             onAction = {
-                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                imm.showInputMethodPicker()
+                runCatching {
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                    imm.showInputMethodPicker()
+                }.onFailure {
+                    Toast.makeText(context, "无法唤起系统输入法切换弹窗，请在状态栏切换输入法", Toast.LENGTH_SHORT).show()
+                }
             },
         )
 

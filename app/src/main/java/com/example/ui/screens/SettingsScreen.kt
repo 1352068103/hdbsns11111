@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -100,6 +101,7 @@ fun SettingsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -413,7 +415,7 @@ fun SettingsScreen(
                     }
                 }
 
-                if (modelFetchState is ModelFetchState.Error) {
+                if (modelFetchState is ModelFetchState.Error && modelFetchState.provider == aiProvider) {
                     Text(
                         text = modelFetchState.message,
                         style = MaterialTheme.typography.bodySmall,
@@ -494,9 +496,10 @@ fun SettingsScreen(
                 Text(
                     text = "$scalePct% · ${
                         when {
-                            prefs.keyHeightScale < 0.94f -> "紧凑"
-                            prefs.keyHeightScale > 1.06f -> "宽松防误触"
-                            else -> "标准"
+                            prefs.keyHeightScale < 0.95f -> "紧凑"
+                            prefs.keyHeightScale >= 1.25f -> "巨键防误触"
+                            prefs.keyHeightScale > 1.06f -> "超大防误触"
+                            else -> "大键标准"
                         }
                     }",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
@@ -506,9 +509,27 @@ fun SettingsScreen(
             Slider(
                 value = prefs.keyHeightScale,
                 onValueChange = { value -> onUpdatePrefs { it.copy(keyHeightScale = value) } },
-                valueRange = 0.88f..1.16f,
+                valueRange = 0.85f..1.40f,
                 modifier = Modifier.testTag("key_height_slider"),
             )
+            val presets = listOf(
+                1.00f to "大键",
+                1.18f to "超大",
+                1.35f to "巨键",
+            )
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                presets.forEachIndexed { index, (scale, label) ->
+                    val selected = kotlin.math.abs(prefs.keyHeightScale - scale) < 0.04f
+                    SegmentedButton(
+                        selected = selected,
+                        onClick = { onUpdatePrefs { it.copy(keyHeightScale = scale) } },
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = presets.size),
+                        modifier = Modifier.testTag("key_size_preset_${(scale * 100).roundToInt()}"),
+                    ) {
+                        Text("$label ${(scale * 100).roundToInt()}%", maxLines = 1)
+                    }
+                }
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             SettingToggleRow(
                 title = "按键震动反馈",

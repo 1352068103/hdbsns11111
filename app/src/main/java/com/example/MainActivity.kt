@@ -6,13 +6,22 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
@@ -30,6 +39,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -85,6 +96,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ZhiJianAppShell(viewModel: MainViewModel) {
     var currentTab by rememberSaveable { mutableStateOf(AppDestination.LAB) }
@@ -99,10 +111,17 @@ private fun ZhiJianAppShell(viewModel: MainViewModel) {
     val labState by viewModel.labState.collectAsStateWithLifecycle()
     val phrases by viewModel.customPhrases.collectAsStateWithLifecycle()
     val logs by viewModel.correctionLogs.collectAsStateWithLifecycle()
+    val wordStats by viewModel.learnedWordStats.collectAsStateWithLifecycle()
+    val importedLexicon by viewModel.importedLexiconIndex.collectAsStateWithLifecycle()
+    val installedPacks by viewModel.installedStarterPacks.collectAsStateWithLifecycle()
+    val rimeIceMeta by viewModel.rimeIceMeta.collectAsStateWithLifecycle()
+    val rimeSyncState by viewModel.rimeSyncState.collectAsStateWithLifecycle()
+    val clipboardEntries by viewModel.clipboardEntries.collectAsStateWithLifecycle()
     val novelState by viewModel.novelState.collectAsStateWithLifecycle()
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val isChatSending by viewModel.isChatSending.collectAsStateWithLifecycle()
     val chatError by viewModel.chatError.collectAsStateWithLifecycle()
+    val imeVisible = WindowInsets.isImeVisible
 
     if (showSetupSubscreen) {
         BackHandler { showSetupSubscreen = false }
@@ -110,44 +129,82 @@ private fun ZhiJianAppShell(viewModel: MainViewModel) {
         BackHandler { currentTab = AppDestination.LAB }
     }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.safeDrawing,
-        bottomBar = {
-            if (!showSetupSubscreen) {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                ) {
-                    AppDestination.entries.forEach { dest ->
-                        val selected = currentTab == dest
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = { currentTab = dest },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                    contentDescription = stringResource(dest.labelRes),
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = stringResource(dest.labelRes),
-                                    maxLines = 1,
-                                )
-                            },
-                            modifier = Modifier.testTag("nav_${dest.route}"),
-                        )
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = (maxWidth > maxHeight && maxHeight < 560.dp) || maxWidth >= 600.dp
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets.systemBars,
+            bottomBar = {
+                if (!showSetupSubscreen && !imeVisible && !useRail) {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ) {
+                        AppDestination.entries.forEach { dest ->
+                            val selected = currentTab == dest
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { currentTab = dest },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                        contentDescription = stringResource(dest.labelRes),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = stringResource(dest.labelRes),
+                                        maxLines = 1,
+                                    )
+                                },
+                                modifier = Modifier.testTag("nav_${dest.route}"),
+                            )
+                        }
                     }
                 }
-            }
-        },
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        ) {
+            },
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding),
+            ) {
+                if (!showSetupSubscreen && !imeVisible && useRail) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        AppDestination.entries.forEach { dest ->
+                            val selected = currentTab == dest
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { currentTab = dest },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                        contentDescription = stringResource(dest.labelRes),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = stringResource(dest.labelRes),
+                                        maxLines = 1,
+                                    )
+                                },
+                                modifier = Modifier.testTag("nav_${dest.route}"),
+                            )
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                ) {
             if (showSetupSubscreen) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Surface(
@@ -191,6 +248,9 @@ private fun ZhiJianAppShell(viewModel: MainViewModel) {
                         onToggleT9 = viewModel::toggleT9Layout,
                         onToggleSymbols = viewModel::toggleSymbolLayout,
                         onCandidateClick = viewModel::onCandidateSelected,
+                        onPinCandidate = viewModel::pinCandidate,
+                        onBoostCandidate = viewModel::boostCandidate,
+                        onSuppressCandidate = viewModel::suppressCandidate,
                         onQuickDemoClick = viewModel::loadQuickDemo,
                         onSampleSentenceClick = viewModel::setSampleSentenceForAi,
                         onAppendPhrase = viewModel::appendPredictedPhrase,
@@ -200,6 +260,20 @@ private fun ZhiJianAppShell(viewModel: MainViewModel) {
                         onDismissAiCorrection = viewModel::dismissAiCorrection,
                         onDismissAiPrediction = viewModel::dismissAiPrediction,
                         onClearDraft = viewModel::clearDraft,
+                        clipboardEntries = clipboardEntries,
+                        onOpenClipboard = viewModel::openClipboardPanel,
+                        onOpenEditCursor = viewModel::openEditCursorPanel,
+                        onBackToKeyboard = viewModel::returnToMainKeyboard,
+                        onQuickPaste = viewModel::pasteFromLatestClipboard,
+                        onPasteClipboardText = viewModel::pasteClipboardText,
+                        onToggleClipboardPin = viewModel::toggleClipboardPin,
+                        onDeleteClipboardEntry = viewModel::deleteClipboardEntry,
+                        onClearUnpinnedClipboard = viewModel::clearUnpinnedClipboard,
+                        onMoveCursor = viewModel::moveCursor,
+                        onToggleSelectMode = viewModel::toggleSelectMode,
+                        onSelectAll = viewModel::selectAllText,
+                        onCopy = viewModel::copySelectedOrAll,
+                        onCut = viewModel::cutSelectedOrAll,
                     )
 
                     AppDestination.NOVEL -> NovelScreen(
@@ -240,10 +314,28 @@ private fun ZhiJianAppShell(viewModel: MainViewModel) {
                     AppDestination.DICT -> DictionaryScreen(
                         phrases = phrases,
                         logs = logs,
+                        wordStats = wordStats,
+                        importedLexicon = importedLexicon,
+                        installedPacks = installedPacks,
+                        rimeIceMeta = rimeIceMeta,
+                        rimeSyncState = rimeSyncState,
                         onAddPhrase = viewModel::addCustomPhrase,
                         onDeletePhrase = viewModel::deleteCustomPhrase,
                         onDeleteLog = viewModel::deleteCorrectionLog,
                         onClearLogs = viewModel::clearCorrectionLogs,
+                        onDeleteWordStat = viewModel::deleteWordFrequency,
+                        onPinWordStat = viewModel::pinWordFrequency,
+                        onBoostWordStat = viewModel::boostWordFrequency,
+                        onSuppressWordStat = viewModel::suppressWordFrequency,
+                        onClearWordStats = viewModel::clearWordFrequencies,
+                        onImportLexiconText = viewModel::importLexiconText,
+                        onInstallPack = viewModel::installStarterPack,
+                        onUninstallPack = viewModel::uninstallStarterPack,
+                        onRemoveImportedEntry = viewModel::removeImportedEntry,
+                        onClearImportedLexicon = viewModel::clearImportedLexicon,
+                        onExportLexiconYaml = viewModel::exportLexiconYaml,
+                        onSyncRimeIce = viewModel::syncRimeIce,
+                        onDismissRimeSync = viewModel::dismissRimeSyncState,
                     )
 
                     AppDestination.SETTINGS -> SettingsScreen(
@@ -264,8 +356,11 @@ private fun ZhiJianAppShell(viewModel: MainViewModel) {
                         onOpenSetup = { showSetupSubscreen = true },
                         onUpdatePrefs = viewModel::updateTypingPrefs,
                     )
+                    }
                 }
             }
         }
     }
+    }
 }
+

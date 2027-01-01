@@ -2,13 +2,14 @@ package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,21 +26,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.KeyboardCapslock
-import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.SpaceBar
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,10 +48,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,9 +63,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import com.example.R
+import com.example.data.ClipboardEntry
 import com.example.engine.CandidateItem
+import com.example.engine.KeySwipeSymbols
 import com.example.engine.TypingPreferences
+import com.example.ui.CursorDirection
 import com.example.ui.KeyboardLayoutMode
+import kotlin.math.abs
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalKeyboardColors
 
@@ -75,8 +83,6 @@ fun TactileComposeKeyboard(
     layoutMode: KeyboardLayoutMode,
     isShiftOn: Boolean,
     prefs: TypingPreferences,
-    isAiCorrecting: Boolean,
-    isAiPredicting: Boolean,
     onKeyPress: (String) -> Unit,
     onBackspace: () -> Unit,
     onSpace: () -> Unit,
@@ -86,13 +92,44 @@ fun TactileComposeKeyboard(
     onToggleT9: () -> Unit,
     onToggleSymbols: () -> Unit,
     onCandidateClick: (CandidateItem) -> Unit,
-    onAiCorrectClick: () -> Unit,
-    onAiPredictClick: () -> Unit,
+    onCandidateLongClick: (CandidateItem) -> Unit = {},
+    clipboardEntries: List<ClipboardEntry> = emptyList(),
+    isSelectMode: Boolean = false,
+    hasSelection: Boolean = false,
+    onOpenClipboard: () -> Unit = {},
+    onOpenEditCursor: () -> Unit = {},
+    onBackToKeyboard: () -> Unit = {},
+    onQuickPaste: () -> Unit = {},
+    onPasteClipboardText: (String) -> Unit = {},
+    onToggleClipboardPin: (String) -> Unit = {},
+    onDeleteClipboardEntry: (String) -> Unit = {},
+    onClearUnpinnedClipboard: () -> Unit = {},
+    onMoveCursor: (CursorDirection) -> Unit = {},
+    onToggleSelectMode: () -> Unit = {},
+    onSelectAll: () -> Unit = {},
+    onCopy: () -> Unit = {},
+    onCut: () -> Unit = {},
+    maxKeyboardHeight: Dp? = null,
     modifier: Modifier = Modifier,
 ) {
     val kb = LocalKeyboardColors.current
     val haptic = LocalHapticFeedback.current
-    val keyHeight: Dp = (46f * prefs.keyHeightScale).dp
+    val isCompactHeight = maxKeyboardHeight != null && maxKeyboardHeight < 300.dp
+    val toolbarHeight = if (isCompactHeight) 32.dp else 38.dp
+    val candidateHeight = if (isCompactHeight) 34.dp else 46.dp
+    val trayVertPad = if (isCompactHeight) 3.dp else 5.dp
+    val rowGap = if (isCompactHeight) 3.dp else 5.dp
+    val rowCount = if (layoutMode == KeyboardLayoutMode.QWERTY && prefs.showNumberRow) 5 else 4
+    val desiredBaseKeyHeight = (68f * prefs.keyHeightScale).dp
+    val budgetPerRow = if (maxKeyboardHeight != null) {
+        val chrome = (trayVertPad * 2) + toolbarHeight + candidateHeight + 3.dp + (rowGap * (rowCount - 1))
+        ((maxKeyboardHeight - chrome) / rowCount).coerceAtLeast(32.dp)
+    } else {
+        desiredBaseKeyHeight + 6.dp
+    }
+    val keyHeight: Dp = minOf(desiredBaseKeyHeight, budgetPerRow)
+    val letterExtra: Dp = (budgetPerRow - keyHeight).coerceIn(0.dp, 6.dp)
+    val allowCompactFloor = maxKeyboardHeight != null && budgetPerRow < 48.dp
 
     fun tapHaptic() {
         if (prefs.hapticFeedback) {
@@ -109,63 +146,128 @@ fun TactileComposeKeyboard(
                 color = MaterialTheme.colorScheme.outlineVariant,
                 shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
             )
-            .padding(horizontal = 5.dp, vertical = 6.dp),
+            .padding(horizontal = 1.dp, vertical = trayVertPad),
     ) {
-        // Row 1: Calm Pinyin composing readout (no accidental AI triggers near keys!)
-        if (composingBuffer.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+        val candidateScrollState = rememberScrollState()
+        var showMoreSymbols by remember { mutableStateOf(false) }
+        LaunchedEffect(layoutMode) {
+            if (layoutMode != KeyboardLayoutMode.SYMBOLS) {
+                showMoreSymbols = false
+            }
+        }
+        LaunchedEffect(composingBuffer) {
+            candidateScrollState.scrollTo(0)
+        }
+
+        // Row 1: Pinyin composing readout OR quick utility strip (clipboard / paste / copy / cursor arrows)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(toolbarHeight)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (composingBuffer.isNotEmpty()) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f))
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
                 ) {
                     Text(
                         text = composingBuffer,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = JetBrainsMono,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
+                            fontSize = if (isCompactHeight) 11.5.sp else 13.sp,
                         ),
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         maxLines = 1,
                     )
                 }
+            } else {
+                KeyboardQuickToolStrip(
+                    layoutMode = layoutMode,
+                    isSelectMode = isSelectMode,
+                    onOpenClipboard = {
+                        tapHaptic()
+                        onOpenClipboard()
+                    },
+                    onQuickPaste = {
+                        tapHaptic()
+                        onQuickPaste()
+                    },
+                    onQuickCopy = {
+                        tapHaptic()
+                        onCopy()
+                    },
+                    onOpenEditCursor = {
+                        tapHaptic()
+                        onOpenEditCursor()
+                    },
+                )
             }
         }
 
-        // Row 2: Full-width clean scrollable candidate bar (room for 6–8 crisp choices!)
+        // Row 2: Scrollable candidate bar + pinned apostrophe split chip when composing Chinese
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(46.dp)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 4.dp),
+                .height(candidateHeight),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (candidates.isEmpty()) {
-                Text(
-                    text = if (isChinese) "输入拼音即可选词…" else "Type to see suggestions…",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = kb.keySubText,
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                )
-            } else {
-                candidates.forEachIndexed { idx, item ->
-                    CandidatePill(
-                        item = item,
-                        isTop = idx == 0 && composingBuffer.isNotEmpty(),
-                        onClick = {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(candidateScrollState)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (candidates.isEmpty()) {
+                    Text(
+                        text = if (isChinese) "输入拼音即可选词…" else "Type to see suggestions…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kb.keySubText,
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    )
+                } else {
+                    candidates.forEachIndexed { idx, item ->
+                        CandidatePill(
+                            item = item,
+                            isTop = idx == 0 && composingBuffer.isNotEmpty(),
+                            onClick = {
+                                tapHaptic()
+                                onCandidateClick(item)
+                            },
+                            onLongClick = {
+                                tapHaptic()
+                                onCandidateLongClick(item)
+                            },
+                        )
+                    }
+                }
+            }
+            if (isChinese && layoutMode == KeyboardLayoutMode.QWERTY && composingBuffer.isNotEmpty() && !composingBuffer.endsWith("'")) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .padding(end = 4.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(kb.funcKeyCap)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                        .clickable {
                             tapHaptic()
-                            onCandidateClick(item)
-                        },
+                            onKeyPress("'")
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .testTag("key_pinyin_split"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "分词 '",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                        color = kb.keyText,
                     )
                 }
             }
@@ -173,155 +275,283 @@ fun TactileComposeKeyboard(
 
         Spacer(modifier = Modifier.height(3.dp))
 
-        when (layoutMode) {
-            KeyboardLayoutMode.QWERTY -> QwertyKeysSection(
-                isChinese = isChinese,
-                isShiftOn = isShiftOn,
+        if (layoutMode == KeyboardLayoutMode.CLIPBOARD) {
+            ClipboardHistoryPanel(
+                entries = clipboardEntries,
+                panelHeight = (keyHeight * 4f) + (rowGap * 3f),
+                onPasteText = {
+                    tapHaptic()
+                    onPasteClipboardText(it)
+                },
+                onTogglePin = {
+                    tapHaptic()
+                    onToggleClipboardPin(it)
+                },
+                onDelete = {
+                    tapHaptic()
+                    onDeleteClipboardEntry(it)
+                },
+                onClearUnpinned = {
+                    tapHaptic()
+                    onClearUnpinnedClipboard()
+                },
+                onBackToKeyboard = {
+                    tapHaptic()
+                    onBackToKeyboard()
+                },
+            )
+        } else if (layoutMode == KeyboardLayoutMode.EDIT_CURSOR) {
+            CursorEditPadPanel(
                 keyHeight = keyHeight,
-                prefs = prefs,
-                onKeyPress = {
+                isSelectMode = isSelectMode,
+                hasSelection = hasSelection,
+                onMoveCursor = {
                     tapHaptic()
-                    onKeyPress(it)
+                    onMoveCursor(it)
                 },
-                onToggleShift = {
+                onToggleSelectMode = {
                     tapHaptic()
-                    onToggleShift()
+                    onToggleSelectMode()
                 },
-                onBackspace = {
+                onSelectAll = {
                     tapHaptic()
-                    onBackspace()
+                    onSelectAll()
                 },
-            )
-
-            KeyboardLayoutMode.T9 -> T9KeysSection(
-                keyHeight = (keyHeight.value * 1.1f).dp,
-                onKeyPress = {
+                onCopy = {
                     tapHaptic()
-                    onKeyPress(it)
+                    onCopy()
                 },
-                onBackspace = {
+                onCut = {
                     tapHaptic()
-                    onBackspace()
+                    onCut()
                 },
-            )
-
-            KeyboardLayoutMode.SYMBOLS -> SymbolKeysSection(
-                keyHeight = keyHeight,
-                onKeyPress = {
+                onPaste = {
                     tapHaptic()
-                    onKeyPress(it)
+                    onQuickPaste()
                 },
                 onBackspace = {
                     tapHaptic()
                     onBackspace()
                 },
-            )
-        }
-
-        Spacer(modifier = Modifier.height(5.dp))
-
-        // Bottom control row with uniform crisp typography
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MechanicalKey(
-                label = if (layoutMode == KeyboardLayoutMode.SYMBOLS) "返回" else "123",
-                height = keyHeight,
-                isFunction = true,
-                textSizeSp = 13f,
-                onClick = {
-                    tapHaptic()
-                    onToggleSymbols()
-                },
-                modifier = Modifier
-                    .weight(1.25f)
-                    .testTag("key_symbols"),
-                contentDesc = stringResource(R.string.cd_switch_symbol),
-            )
-
-            MechanicalKey(
-                label = if (layoutMode == KeyboardLayoutMode.T9) "26键" else "9键",
-                height = keyHeight,
-                isFunction = true,
-                textSizeSp = 13f,
-                labelColor = if (layoutMode == KeyboardLayoutMode.T9) MaterialTheme.colorScheme.primary else kb.keyText,
-                onClick = {
-                    tapHaptic()
-                    onToggleT9()
-                },
-                modifier = Modifier
-                    .weight(1.15f)
-                    .testTag("key_layout_toggle"),
-                contentDesc = stringResource(R.string.cd_switch_layout),
-            )
-
-            MechanicalKey(
-                label = if (isChinese) "中/英" else "EN/中",
-                height = keyHeight,
-                isFunction = true,
-                textSizeSp = 12.5f,
-                labelColor = MaterialTheme.colorScheme.primary,
-                onClick = {
-                    tapHaptic()
-                    onToggleLanguage()
-                },
-                modifier = Modifier
-                    .weight(1.25f)
-                    .testTag("key_lang_toggle"),
-                contentDesc = stringResource(R.string.cd_switch_lang),
-            )
-
-            MechanicalKey(
-                label = if (isChinese) "智键拼音" else "English",
-                subIcon = Icons.Filled.SpaceBar,
-                height = keyHeight,
-                onClick = {
-                    tapHaptic()
-                    onSpace()
-                },
-                modifier = Modifier
-                    .weight(3.05f)
-                    .testTag("key_space"),
-                contentDesc = stringResource(R.string.cd_space),
-            )
-
-            MechanicalKey(
-                label = if (isChinese) "，" else ",",
-                height = keyHeight,
-                isFunction = true,
-                textSizeSp = 16f,
-                onClick = {
-                    tapHaptic()
-                    onKeyPress(if (isChinese) "，" else ",")
-                },
-                modifier = Modifier.weight(0.95f),
-            )
-
-            MechanicalKey(
-                label = "",
-                icon = Icons.AutoMirrored.Filled.KeyboardReturn,
-                height = keyHeight,
-                isAccent = true,
-                onClick = {
+                onEnter = {
                     tapHaptic()
                     onEnter()
                 },
-                modifier = Modifier
-                    .weight(1.45f)
-                    .testTag("key_enter"),
-                contentDesc = stringResource(R.string.cd_enter),
+                onBackToKeyboard = {
+                    tapHaptic()
+                    onBackToKeyboard()
+                },
             )
+        } else if (layoutMode == KeyboardLayoutMode.SYMBOLS && !showMoreSymbols) {
+            NumpadNineGridSection(
+                keyHeight = keyHeight + letterExtra,
+                rowGap = rowGap,
+                allowCompactFloor = allowCompactFloor,
+                showPopup = prefs.keyPopup,
+                onKeyPress = {
+                    tapHaptic()
+                    onKeyPress(it)
+                },
+                onBackspace = {
+                    tapHaptic()
+                    onBackspace()
+                },
+                onSpace = {
+                    tapHaptic()
+                    onSpace()
+                },
+                onEnter = {
+                    tapHaptic()
+                    onEnter()
+                },
+                onBackToLetters = {
+                    tapHaptic()
+                    onToggleSymbols()
+                },
+                onOpenMoreSymbols = {
+                    tapHaptic()
+                    showMoreSymbols = true
+                },
+            )
+        } else {
+            when (layoutMode) {
+                KeyboardLayoutMode.QWERTY -> QwertyKeysSection(
+                    isChinese = isChinese,
+                    isShiftOn = isShiftOn,
+                    keyHeight = keyHeight,
+                    letterExtra = letterExtra,
+                    rowGap = rowGap,
+                    allowCompactFloor = allowCompactFloor,
+                    prefs = prefs,
+                    onKeyPress = {
+                        tapHaptic()
+                        onKeyPress(it)
+                    },
+                    onToggleShift = {
+                        tapHaptic()
+                        onToggleShift()
+                    },
+                    onBackspace = {
+                        tapHaptic()
+                        onBackspace()
+                    },
+                )
+
+                KeyboardLayoutMode.T9 -> T9KeysSection(
+                    keyHeight = keyHeight + letterExtra,
+                    onKeyPress = {
+                        tapHaptic()
+                        onKeyPress(it)
+                    },
+                    onBackspace = {
+                        tapHaptic()
+                        onBackspace()
+                    },
+                )
+
+                KeyboardLayoutMode.SYMBOLS -> SymbolKeysSection(
+                    keyHeight = keyHeight,
+                    rowGap = rowGap,
+                    allowCompactFloor = allowCompactFloor,
+                    onKeyPress = {
+                        tapHaptic()
+                        onKeyPress(it)
+                    },
+                    onBackspace = {
+                        tapHaptic()
+                        onBackspace()
+                    },
+                )
+
+                KeyboardLayoutMode.CLIPBOARD,
+                KeyboardLayoutMode.EDIT_CURSOR,
+                -> Unit
+            }
+
+            Spacer(modifier = Modifier.height(rowGap))
+
+            // Bottom control row with wider, easier-to-hit buttons (no unused 9-key button)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(1.5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MechanicalKey(
+                    label = if (layoutMode == KeyboardLayoutMode.SYMBOLS) "返回" else "123",
+                    height = keyHeight,
+                    allowCompactFloor = allowCompactFloor,
+                    isFunction = true,
+                    textSizeSp = 15.5f,
+                    onClick = {
+                        tapHaptic()
+                        onToggleSymbols()
+                    },
+                    modifier = Modifier
+                        .weight(1.38f)
+                        .testTag("key_symbols"),
+                    contentDesc = stringResource(R.string.cd_switch_symbol),
+                )
+
+                if (layoutMode == KeyboardLayoutMode.SYMBOLS) {
+                    MechanicalKey(
+                        label = "123",
+                        height = keyHeight,
+                        allowCompactFloor = allowCompactFloor,
+                        isFunction = true,
+                        textSizeSp = 15.5f,
+                        labelColor = MaterialTheme.colorScheme.primary,
+                        onClick = {
+                            tapHaptic()
+                            showMoreSymbols = false
+                        },
+                        modifier = Modifier
+                            .weight(1.38f)
+                            .testTag("key_back_to_numpad"),
+                        contentDesc = "九宫格数字键盘",
+                    )
+                } else {
+                    MechanicalKey(
+                        label = if (isChinese) "中/英" else "EN/中",
+                        height = keyHeight,
+                        allowCompactFloor = allowCompactFloor,
+                        isFunction = true,
+                        textSizeSp = 15f,
+                        labelColor = MaterialTheme.colorScheme.primary,
+                        onClick = {
+                            tapHaptic()
+                            onToggleLanguage()
+                        },
+                        modifier = Modifier
+                            .weight(1.38f)
+                            .testTag("key_lang_toggle"),
+                        contentDesc = stringResource(R.string.cd_switch_lang),
+                    )
+                }
+
+                MechanicalKey(
+                    label = if (isChinese) "智键拼音" else "English",
+                    subIcon = Icons.Filled.SpaceBar,
+                    height = keyHeight,
+                    allowCompactFloor = allowCompactFloor,
+                    onClick = {
+                        tapHaptic()
+                        onSpace()
+                    },
+                    modifier = Modifier
+                        .weight(3.9f)
+                        .testTag("key_space"),
+                    contentDesc = stringResource(R.string.cd_space),
+                )
+
+                val commaChar = if (isChinese) "，" else ","
+                val periodChar = if (isChinese) "。" else "."
+                MechanicalKey(
+                    label = commaChar,
+                    swipeHint = periodChar,
+                    height = keyHeight,
+                    allowCompactFloor = allowCompactFloor,
+                    isFunction = true,
+                    textSizeSp = 20f,
+                    onClick = {
+                        tapHaptic()
+                        onKeyPress(commaChar)
+                    },
+                    onSwipeUp = {
+                        tapHaptic()
+                        onKeyPress(periodChar)
+                    },
+                    modifier = Modifier
+                        .weight(1.15f)
+                        .testTag("key_comma"),
+                )
+
+                MechanicalKey(
+                    label = "",
+                    icon = Icons.AutoMirrored.Filled.KeyboardReturn,
+                    height = keyHeight,
+                    allowCompactFloor = allowCompactFloor,
+                    isAccent = true,
+                    onClick = {
+                        tapHaptic()
+                        onEnter()
+                    },
+                    modifier = Modifier
+                        .weight(1.65f)
+                        .testTag("key_enter"),
+                    contentDesc = stringResource(R.string.cd_enter),
+                )
+            }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CandidatePill(
     item: CandidateItem,
     isTop: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     val kb = LocalKeyboardColors.current
     val bgColor = when {
@@ -349,8 +579,11 @@ private fun CandidatePill(
             .clip(RoundedCornerShape(12.dp))
             .background(bgColor)
             .border(1.dp, borderColor, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 7.dp)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+            .padding(horizontal = 14.dp, vertical = 8.dp)
             .testTag("candidate_chip"),
         contentAlignment = Alignment.Center,
     ) {
@@ -369,7 +602,7 @@ private fun CandidatePill(
             Text(
                 text = item.text,
                 style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = 15.sp,
+                    fontSize = 16.sp,
                     fontWeight = if (isTop) FontWeight.Bold else FontWeight.Medium,
                 ),
                 color = textColor,
@@ -394,63 +627,13 @@ private fun CandidatePill(
 }
 
 @Composable
-private fun AiToolbarPill(
-    label: String,
-    isLoading: Boolean,
-    containerColor: Color,
-    contentColor: Color,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    testTag: String,
-    contentDesc: String,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        enabled = !isLoading,
-        shape = RoundedCornerShape(12.dp),
-        color = containerColor,
-        modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .testTag(testTag)
-            .semantics { contentDescription = contentDesc },
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(12.dp),
-                    strokeWidth = 2.dp,
-                    color = contentColor,
-                )
-            } else {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = contentColor,
-                    modifier = Modifier.size(13.dp),
-                )
-            }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                ),
-                color = contentColor,
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-@Composable
 private fun QwertyKeysSection(
     isChinese: Boolean,
     isShiftOn: Boolean,
     keyHeight: Dp,
+    letterExtra: Dp,
+    rowGap: Dp,
+    allowCompactFloor: Boolean,
     prefs: TypingPreferences,
     onKeyPress: (String) -> Unit,
     onToggleShift: () -> Unit,
@@ -467,41 +650,52 @@ private fun QwertyKeysSection(
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    val letterKeyHeight = keyHeight + letterExtra
+
+    Column(verticalArrangement = Arrangement.spacedBy(rowGap)) {
         rows.forEachIndexed { rowIdx, keys ->
+            val isLetterRow = keys.firstOrNull()?.firstOrNull()?.isLetter() == true
+            val rowHeight = if (isLetterRow) letterKeyHeight else keyHeight
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(1.5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (rowIdx == rows.lastIndex) {
                     MechanicalKey(
                         label = "",
                         icon = if (isShiftOn) Icons.Filled.KeyboardCapslock else Icons.Filled.KeyboardArrowUp,
-                        height = keyHeight,
+                        height = rowHeight,
+                        allowCompactFloor = allowCompactFloor,
                         isFunction = !isShiftOn,
                         isAccent = isShiftOn,
                         onClick = onToggleShift,
                         modifier = Modifier
-                            .weight(1.45f)
+                            .weight(1.14f)
                             .testTag("key_shift"),
                         contentDesc = stringResource(R.string.cd_shift),
                     )
                 }
 
                 if (keys.size == 9) {
-                    Spacer(modifier = Modifier.weight(0.38f))
+                    Spacer(modifier = Modifier.weight(0.04f))
                 }
 
                 keys.forEach { key ->
-                    val display = if (isShiftOn && key[0].isLetter() && !isChinese) {
+                    val isLetter = key[0].isLetter()
+                    val display = if (isShiftOn && isLetter && !isChinese) {
                         key.uppercase()
                     } else key
+                    val swipeSym = if (isLetter) KeySwipeSymbols.forKey(key, isChinese) else null
                     MechanicalKey(
                         label = display,
-                        height = keyHeight,
+                        swipeHint = swipeSym,
+                        height = rowHeight,
+                        allowCompactFloor = allowCompactFloor,
+                        textSizeSp = if (isLetter) 26f else 20f,
                         showPopup = prefs.keyPopup,
                         onClick = { onKeyPress(display) },
+                        onSwipeUp = swipeSym?.let { sym -> { onKeyPress(sym) } },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("key_$key"),
@@ -509,18 +703,20 @@ private fun QwertyKeysSection(
                 }
 
                 if (keys.size == 9) {
-                    Spacer(modifier = Modifier.weight(0.38f))
+                    Spacer(modifier = Modifier.weight(0.04f))
                 }
 
                 if (rowIdx == rows.lastIndex) {
                     MechanicalKey(
                         label = "",
                         icon = Icons.AutoMirrored.Filled.Backspace,
-                        height = keyHeight,
+                        height = rowHeight,
+                        allowCompactFloor = allowCompactFloor,
                         isFunction = true,
+                        repeatOnHold = true,
                         onClick = onBackspace,
                         modifier = Modifier
-                            .weight(1.45f)
+                            .weight(1.14f)
                             .testTag("key_backspace"),
                         contentDesc = stringResource(R.string.cd_backspace),
                     )
@@ -567,6 +763,7 @@ private fun T9KeysSection(
                         icon = Icons.AutoMirrored.Filled.Backspace,
                         height = keyHeight,
                         isFunction = true,
+                        repeatOnHold = true,
                         onClick = onBackspace,
                         modifier = Modifier
                             .weight(0.75f)
@@ -589,28 +786,191 @@ private fun T9KeysSection(
 }
 
 @Composable
+private fun NumpadNineGridSection(
+    keyHeight: Dp,
+    rowGap: Dp,
+    allowCompactFloor: Boolean,
+    showPopup: Boolean,
+    onKeyPress: (String) -> Unit,
+    onBackspace: () -> Unit,
+    onSpace: () -> Unit,
+    onEnter: () -> Unit,
+    onBackToLetters: () -> Unit,
+    onOpenMoreSymbols: () -> Unit,
+) {
+    val digitRows = listOf(
+        Triple("+", listOf("1", "2", "3"), "BACKSPACE"),
+        Triple("-", listOf("4", "5", "6"), "SPACE"),
+        Triple("*", listOf("7", "8", "9"), "/"),
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("numpad_grid"),
+        verticalArrangement = Arrangement.spacedBy(rowGap),
+    ) {
+        digitRows.forEach { (leftOp, digits, rightKey) ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MechanicalKey(
+                    label = leftOp,
+                    height = keyHeight,
+                    allowCompactFloor = allowCompactFloor,
+                    isFunction = true,
+                    textSizeSp = 22f,
+                    onClick = { onKeyPress(leftOp) },
+                    modifier = Modifier.weight(1f),
+                )
+                digits.forEach { digit ->
+                    MechanicalKey(
+                        label = digit,
+                        height = keyHeight,
+                        allowCompactFloor = allowCompactFloor,
+                        textSizeSp = 30f,
+                        showPopup = showPopup,
+                        onClick = { onKeyPress(digit) },
+                        modifier = Modifier
+                            .weight(1.45f)
+                            .testTag("key_num_$digit"),
+                    )
+                }
+                when (rightKey) {
+                    "BACKSPACE" -> MechanicalKey(
+                        label = "",
+                        icon = Icons.AutoMirrored.Filled.Backspace,
+                        height = keyHeight,
+                        allowCompactFloor = allowCompactFloor,
+                        isFunction = true,
+                        repeatOnHold = true,
+                        onClick = onBackspace,
+                        modifier = Modifier
+                            .weight(1.05f)
+                            .testTag("key_num_backspace"),
+                        contentDesc = stringResource(R.string.cd_backspace),
+                    )
+                    "SPACE" -> MechanicalKey(
+                        label = "",
+                        icon = Icons.Filled.SpaceBar,
+                        height = keyHeight,
+                        allowCompactFloor = allowCompactFloor,
+                        isFunction = true,
+                        onClick = onSpace,
+                        modifier = Modifier
+                            .weight(1.05f)
+                            .testTag("key_num_space"),
+                        contentDesc = stringResource(R.string.cd_space),
+                    )
+                    else -> MechanicalKey(
+                        label = rightKey,
+                        height = keyHeight,
+                        allowCompactFloor = allowCompactFloor,
+                        isFunction = true,
+                        textSizeSp = 22f,
+                        onClick = { onKeyPress(rightKey) },
+                        modifier = Modifier.weight(1.05f),
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MechanicalKey(
+                label = "返回",
+                height = keyHeight,
+                allowCompactFloor = allowCompactFloor,
+                isFunction = true,
+                textSizeSp = 15.5f,
+                onClick = onBackToLetters,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("key_symbols"),
+                contentDesc = stringResource(R.string.cd_switch_symbol),
+            )
+            MechanicalKey(
+                label = "符号",
+                height = keyHeight,
+                allowCompactFloor = allowCompactFloor,
+                isFunction = true,
+                textSizeSp = 15.5f,
+                labelColor = MaterialTheme.colorScheme.primary,
+                onClick = onOpenMoreSymbols,
+                modifier = Modifier
+                    .weight(1.45f)
+                    .testTag("key_more_symbols"),
+                contentDesc = "更多标点符号",
+            )
+            MechanicalKey(
+                label = "0",
+                height = keyHeight,
+                allowCompactFloor = allowCompactFloor,
+                textSizeSp = 30f,
+                showPopup = showPopup,
+                onClick = { onKeyPress("0") },
+                modifier = Modifier
+                    .weight(1.45f)
+                    .testTag("key_num_0"),
+            )
+            MechanicalKey(
+                label = ".",
+                height = keyHeight,
+                allowCompactFloor = allowCompactFloor,
+                isFunction = true,
+                textSizeSp = 26f,
+                onClick = { onKeyPress(".") },
+                modifier = Modifier
+                    .weight(1.45f)
+                    .testTag("key_num_dot"),
+            )
+            MechanicalKey(
+                label = "",
+                icon = Icons.AutoMirrored.Filled.KeyboardReturn,
+                height = keyHeight,
+                allowCompactFloor = allowCompactFloor,
+                isAccent = true,
+                onClick = onEnter,
+                modifier = Modifier
+                    .weight(1.05f)
+                    .testTag("key_num_enter"),
+                contentDesc = stringResource(R.string.cd_enter),
+            )
+        }
+    }
+}
+
+@Composable
 private fun SymbolKeysSection(
     keyHeight: Dp,
+    rowGap: Dp,
+    allowCompactFloor: Boolean,
     onKeyPress: (String) -> Unit,
     onBackspace: () -> Unit,
 ) {
     val rows = listOf(
-        listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"),
-        listOf("，", "。", "！", "？", "：", "；", "、", "“", "”", "@"),
-        listOf("（", "）", "-", "_", "/", "+", "=", "*", "#"),
+        listOf("，", "。", "！", "？", "：", "；", "、", "“”", "‘’", "@"),
+        listOf("（）", "【】", "♡", "-", "_", "/", "+", "=", "*", "%"),
+        listOf("~", "￥", "$", "&", "^", "[]", "{}", "……", "——"),
     )
 
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(rowGap)) {
         rows.forEachIndexed { rowIdx, keys ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 keys.forEach { sym ->
                     MechanicalKey(
                         label = sym,
                         height = keyHeight,
-                        textSizeSp = 15f,
+                        allowCompactFloor = allowCompactFloor,
+                        textSizeSp = if (sym.length >= 2) 14.5f else 19f,
                         onClick = { onKeyPress(sym) },
                         modifier = Modifier.weight(1f),
                     )
@@ -620,9 +980,11 @@ private fun SymbolKeysSection(
                         label = "",
                         icon = Icons.AutoMirrored.Filled.Backspace,
                         height = keyHeight,
+                        allowCompactFloor = allowCompactFloor,
                         isFunction = true,
+                        repeatOnHold = true,
                         onClick = onBackspace,
-                        modifier = Modifier.weight(1.3f),
+                        modifier = Modifier.weight(1.35f),
                         contentDesc = stringResource(R.string.cd_backspace),
                     )
                 }
@@ -638,6 +1000,8 @@ private fun MechanicalKey(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     subText: String? = null,
+    swipeHint: String? = null,
+    onSwipeUp: (() -> Unit)? = null,
     labelColor: Color? = null,
     textSizeSp: Float? = null,
     icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
@@ -645,10 +1009,14 @@ private fun MechanicalKey(
     isFunction: Boolean = false,
     isAccent: Boolean = false,
     showPopup: Boolean = false,
+    repeatOnHold: Boolean = false,
+    allowCompactFloor: Boolean = false,
     contentDesc: String? = null,
 ) {
     val kb = LocalKeyboardColors.current
     var isPressed by remember { mutableStateOf(false) }
+    var isSwipingUp by remember { mutableStateOf(false) }
+    val repeatScope = rememberCoroutineScope()
 
     val baseColor = when {
         isAccent -> kb.accentKey
@@ -669,35 +1037,89 @@ private fun MechanicalKey(
         isAccent -> kb.accentText
         else -> kb.keyText
     }
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressState by interactionSource.collectIsPressedAsState()
     val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnSwipeUp by rememberUpdatedState(onSwipeUp)
+    val effectiveHeight = height.coerceAtLeast(if (allowCompactFloor) 32.dp else 48.dp)
+    val isCompactKey = effectiveHeight < 50.dp
+    val fontScale = (effectiveHeight.value / 58f).coerceIn(0.72f, 1.0f)
+    val popupOffsetY = with(LocalDensity.current) { (-60).dp.roundToPx() }
 
     Box(
         modifier = modifier
-            .height(height.coerceAtLeast(44.dp))
+            .height(effectiveHeight)
             .semantics {
                 if (contentDesc != null) contentDescription = contentDesc
+                onClick {
+                    currentOnClick()
+                    true
+                }
             }
             .clip(RoundedCornerShape(9.dp))
             .background(shadowColor)
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onPress = {
-                        isPressed = true
-                        tryAwaitRelease()
+            .pointerInput(repeatOnHold, swipeHint) {
+                val releaseSlopPx = 18.dp.toPx()
+                val swipeThresholdPx = 30.dp.toPx()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    isPressed = true
+                    isSwipingUp = false
+                    var shouldTriggerOnRelease = !repeatOnHold
+                    var shouldTriggerSwipe = false
+                    val repeatJob = if (repeatOnHold) {
+                        currentOnClick()
+                        repeatScope.launch {
+                            delay(380L)
+                            while (true) {
+                                currentOnClick()
+                                delay(55L)
+                            }
+                        }
+                    } else null
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.pressed) {
+                                if (currentOnSwipeUp != null) {
+                                    val dy = change.position.y - down.position.y
+                                    val dx = change.position.x - down.position.x
+                                    isSwipingUp = dy <= -swipeThresholdPx && abs(dy) > abs(dx) * 1.1f
+                                }
+                            } else {
+                                if (!repeatOnHold) {
+                                    if (isSwipingUp && currentOnSwipeUp != null) {
+                                        shouldTriggerSwipe = true
+                                        shouldTriggerOnRelease = false
+                                    } else {
+                                        shouldTriggerOnRelease =
+                                            change.position.x in -releaseSlopPx..(size.width + releaseSlopPx) &&
+                                                change.position.y in -releaseSlopPx..(size.height + releaseSlopPx)
+                                    }
+                                }
+                                change.consume()
+                                break
+                            }
+                        }
+                    } finally {
+                        repeatJob?.cancel()
                         isPressed = false
-                    },
-                    onTap = { currentOnClick() },
-                )
+                        isSwipingUp = false
+                    }
+                    if (shouldTriggerSwipe) {
+                        currentOnSwipeUp?.invoke()
+                    } else if (shouldTriggerOnRelease) {
+                        currentOnClick()
+                    }
+                }
             }
-            .padding(bottom = if (isPressed || pressState) 0.dp else 2.5.dp),
+            .padding(bottom = if (isPressed) 0.dp else 2.5.dp),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(height.coerceAtLeast(44.dp))
+                .height(effectiveHeight)
                 .offset(y = if (isPressed) 1.dp else 0.dp)
                 .clip(RoundedCornerShape(9.dp))
                 .background(animatedBg),
@@ -708,7 +1130,7 @@ private fun MechanicalKey(
                     imageVector = icon,
                     contentDescription = null,
                     tint = textColor,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(if (isCompactKey) 19.dp else 24.dp),
                 )
 
                 subText != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -716,7 +1138,7 @@ private fun MechanicalKey(
                         text = subText,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = JetBrainsMono,
-                            fontSize = 10.sp,
+                            fontSize = (10f * fontScale).sp,
                         ),
                         color = kb.keySubText,
                     )
@@ -724,7 +1146,7 @@ private fun MechanicalKey(
                         text = label,
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp,
+                            fontSize = (13f * fontScale).sp,
                         ),
                         color = textColor,
                     )
@@ -738,20 +1160,52 @@ private fun MechanicalKey(
                         imageVector = subIcon,
                         contentDescription = null,
                         tint = kb.keySubText,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(if (isCompactKey) 15.dp else 18.dp),
                     )
                     Text(
                         text = label,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = if (isCompactKey) 11.sp else 12.sp,
+                        ),
                         color = kb.keySubText,
                         maxLines = 1,
+                    )
+                }
+
+                swipeHint != null -> Box(modifier = Modifier.fillMaxWidth().height(effectiveHeight)) {
+                    if (effectiveHeight >= 36.dp) {
+                        Text(
+                            text = swipeHint,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = ((if (swipeHint.length >= 2) 9.5f else 10.5f) * fontScale).sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = kb.keySubText,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = if (isCompactKey) 1.dp else 2.dp, end = 3.dp),
+                        )
+                    }
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = ((textSizeSp ?: 22f) * fontScale).sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = textColor,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(top = if (isCompactKey) 2.dp else 4.dp),
                     )
                 }
 
                 else -> Text(
                     text = label,
                     style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = (textSizeSp ?: if (label.length > 2) 12f else 18f).sp,
+                        fontSize = ((textSizeSp ?: if (label.length > 2) 13f else 20f) * fontScale).sp,
                         fontWeight = FontWeight.SemiBold,
                     ),
                     color = textColor,
@@ -760,10 +1214,11 @@ private fun MechanicalKey(
             }
         }
 
-        if (showPopup && isPressed && label.length == 1) {
+        val popupText = if (isSwipingUp && swipeHint != null) swipeHint else label
+        if (showPopup && isPressed && (label.length == 1 || (isSwipingUp && swipeHint != null))) {
             Popup(
                 alignment = Alignment.TopCenter,
-                offset = IntOffset(0, -145),
+                offset = IntOffset(0, popupOffsetY),
             ) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -771,13 +1226,19 @@ private fun MechanicalKey(
                     shadowElevation = 8.dp,
                 ) {
                     Box(
-                        modifier = Modifier.size(width = 48.dp, height = 54.dp),
+                        modifier = Modifier.size(
+                            width = if (popupText.length >= 2) 68.dp else 54.dp,
+                            height = 60.dp,
+                        ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = label,
-                            style = MaterialTheme.typography.headlineMedium.copy(fontSize = 26.sp),
+                            text = popupText,
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontSize = if (popupText.length >= 2) 24.sp else 28.sp,
+                            ),
                             color = MaterialTheme.colorScheme.onPrimary,
+                            maxLines = 1,
                         )
                     }
                 }

@@ -251,13 +251,13 @@ class DomesticAiRepository(
                 throw IllegalStateException("${provider.displayName} 回复失败：$errMsg")
             }
 
-            val content = JSONObject(body)
+            val rawContent = JSONObject(body)
                 .optJSONArray("choices")
                 ?.optJSONObject(0)
                 ?.optJSONObject("message")
                 ?.optString("content")
                 .orEmpty()
-                .trim()
+            val content = stripThinkTags(rawContent).ifBlank { rawContent.trim() }
 
             if (content.isBlank()) {
                 throw IllegalStateException("${provider.displayName} 返回了空回复，请重试。")
@@ -276,12 +276,48 @@ class DomesticAiRepository(
         val apiKey = apiKeyProvider(provider).trim()
         if (apiKey.isEmpty()) {
             throw IllegalStateException(
-                "尚未填写「${provider.displayName}」的 API Key：请前往「偏好设置 → AI 模型引擎」输入并保存后再试。",
+                "尚未填写「${provider.displayName}」的 API Key：请前往「设置 → AI 模型引擎」输入并保存后再试。",
             )
         }
+        val activeModel = modelNameProvider(provider)
+        val allowJsonMode = provider.supportsJsonMode && !isReasoningModel(activeModel)
 
+        try {
+            executeChatCompletions(
+                provider = provider,
+                apiKey = apiKey,
+                modelId = activeModel,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                useJsonMode = allowJsonMode,
+            )
+        } catch (e: HttpStatusException) {
+            if (allowJsonMode && e.statusCode == 400) {
+                Log.w(TAG, "${provider.displayName} rejected response_format for $activeModel, retrying without json_object", e)
+                executeChatCompletions(
+                    provider = provider,
+                    apiKey = apiKey,
+                    modelId = activeModel,
+                    systemPrompt = systemPrompt,
+                    userPrompt = userPrompt,
+                    useJsonMode = false,
+                )
+            } else {
+                throw IllegalStateException("${provider.displayName} 调用失败：${e.serverMessage}")
+            }
+        }
+    }
+
+    private fun executeChatCompletions(
+        provider: AiProvider,
+        apiKey: String,
+        modelId: String,
+        systemPrompt: String,
+        userPrompt: String,
+        useJsonMode: Boolean,
+    ): String {
         val payload = JSONObject().apply {
-            put("model", modelNameProvider(provider))
+            put("model", modelId)
             put("temperature", 0.2)
             put(
                 "messages",
@@ -290,7 +326,7 @@ class DomesticAiRepository(
                     put(JSONObject().put("role", "user").put("content", userPrompt))
                 },
             )
-            if (provider.supportsJsonMode) {
+            if (useJsonMode) {
                 put("response_format", JSONObject().put("type", "json_object"))
             }
         }
@@ -298,7 +334,7 @@ class DomesticAiRepository(
         val conn = (URL(provider.endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 15_000
-            readTimeout = 30_000
+            readTimeout = 35_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             setRequestProperty("Authorization", "Bearer $apiKey")
@@ -323,7 +359,7 @@ class DomesticAiRepository(
                 val errMsg = runCatching {
                     JSONObject(body).optJSONObject("error")?.optString("message")
                 }.getOrNull().takeUnless { it.isNullOrBlank() } ?: "HTTP $code"
-                throw IllegalStateException("${provider.displayName} 调用失败：$errMsg")
+                throw HttpStatusException(code, errMsg)
             }
 
             val root = JSONObject(body)
@@ -338,26 +374,49 @@ class DomesticAiRepository(
             if (content.isBlank()) {
                 throw IllegalStateException("${provider.displayName} 返回了空内容，请重试。")
             }
-            content
+            return content
         } finally {
             conn.disconnect()
         }
     }
 
-    private fun parseJsonSafely(raw: String): JSONObject {
-        val trimmed = raw.trim()
-        val cleaned = if (trimmed.startsWith("```")) {
-            trimmed
-                .removePrefix("```json")
-                .removePrefix("```JSON")
-                .removePrefix("```")
-                .removeSuffix("```")
-                .trim()
-        } else {
-            val start = trimmed.indexOf('{')
-            val end = trimmed.lastIndexOf('}')
-            if (start >= 0 && end > start) trimmed.substring(start, end + 1) else trimmed
+    private fun parseJsonSafely(raw: String): JSONObject =
+        runCatching { parseJsonObject(raw) }
+            .getOrElse { err ->
+                Log.w(TAG, "Invalid JSON from LLM: $raw", err)
+                throw IllegalStateException("当前模型返回格式不是有效 JSON，请重试或切换支持结构化输出的模型。")
+            }
+
+    private class HttpStatusException(
+        val statusCode: Int,
+        val serverMessage: String,
+    ) : Exception(serverMessage)
+
+    companion object {
+        private val THINK_BLOCK_REGEX = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
+        private val UNCLOSED_THINK_REGEX = Regex("<think>[\\s\\S]*$", RegexOption.IGNORE_CASE)
+        private val CODE_FENCE_REGEX = Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
+
+        internal fun isReasoningModel(modelId: String): Boolean {
+            val lower = modelId.lowercase()
+            return "reasoner" in lower || "-r1" in lower || "/r1" in lower || "qwq" in lower || "thinking" in lower
         }
-        return JSONObject(cleaned)
+
+        internal fun stripThinkTags(raw: String): String =
+            raw.replace(THINK_BLOCK_REGEX, "")
+                .replace(UNCLOSED_THINK_REGEX, "")
+                .trim()
+
+        internal fun extractJsonCandidate(raw: String): String {
+            val noThink = stripThinkTags(raw)
+            val fenced = CODE_FENCE_REGEX.find(noThink)?.groupValues?.getOrNull(1)?.trim()
+            val target = fenced ?: noThink
+            val start = target.indexOf('{')
+            val end = target.lastIndexOf('}')
+            return if (start >= 0 && end > start) target.substring(start, end + 1) else target
+        }
+
+        internal fun parseJsonObject(raw: String): JSONObject =
+            JSONObject(extractJsonCandidate(raw))
     }
 }

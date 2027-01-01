@@ -8,6 +8,14 @@ data class CandidateItem(
     val isCustomShortcut: Boolean = false,
     val isPrediction: Boolean = false,
     val score: Float = 0f,
+    /**
+     * Number of characters consumed from rawBuffer when selected.
+     * 0 or >= rawBuffer.length means consume the entire composing buffer.
+     * 1 until rawBuffer.length means keep the remaining suffix in composingBuffer
+     * so users can pick phrases or single characters step by step.
+     */
+    val consumedLength: Int = 0,
+    val isBuzzword: Boolean = false,
 )
 
 data class TypingPreferences(
@@ -17,18 +25,20 @@ data class TypingPreferences(
     val hapticFeedback: Boolean = true,
     val keyPopup: Boolean = true,
     val showNumberRow: Boolean = false,
-    val keyHeightScale: Float = 1.0f, // 0.88f..1.18f
+    val keyHeightScale: Float = 1.0f, // 0.85f..1.40f (base 68dp, letter 74dp)
 )
 
 /**
  * Core deterministic on-device engine shared by both the in-app Compose Typing Lab
  * and the real Android system InputMethodService.
  *
- * Key guarantee: valid standard Mandarin Pinyin syllables (e.g. "mao", "xiao", "gou")
- * ALWAYS return their real Chinese characters first and NEVER trigger false-positive
- * fat-finger typo warnings.
+ * Uses top-K dynamic programming (Viterbi) Pinyin segmentation over ~415 standard Mandarin
+ * syllables + multi-character phrases, with step-by-step partial prefix selection (`consumedLength`),
+ * apostrophe disambiguation (`xi'an`), and zero false-positive typo warnings on valid Pinyin.
  */
 object SmartTypingEngine {
+
+    private val allSyllables: Set<String> by lazy { FullPinyinSyllables.map.keys }
 
     private fun normalizeFuzzy(s: String): String {
         return s.lowercase()
@@ -43,24 +53,55 @@ object SmartTypingEngine {
     }
 
     /**
-     * Suggest Chinese Pinyin candidates (supports 26-key letters and 9-key T9 digits).
+     * Resolves normalized Pinyin/input keys to record user selection frequency under.
+     */
+    fun resolveFrequencyKeys(rawBuffer: String, candidate: CandidateItem): List<String> {
+        val raw = rawBuffer.trim().lowercase()
+        if (raw.isEmpty() || candidate.isPrediction || candidate.score >= 90f) return emptyList()
+        val consumed = candidate.consumedLength
+        val portionRaw = if (consumed in 1 until raw.length) raw.substring(0, consumed) else raw
+        if (portionRaw.contains('\'') && PinyinLexicon.apostrophePhraseMap.containsKey(portionRaw)) {
+            return listOf(portionRaw)
+        }
+        val cleanPortion = portionRaw.replace("'", "")
+        val cleanMatched = candidate.matchedInput.trim().lowercase().replace("'", "")
+        return buildList {
+            if (cleanPortion.isNotEmpty() && cleanPortion.all { it in 'a'..'z' }) {
+                add(cleanPortion)
+            }
+            if (cleanMatched.isNotEmpty() && cleanMatched.all { it in 'a'..'z' }) {
+                add(cleanMatched)
+            }
+        }.distinct()
+    }
+
+    /**
+     * Suggest Chinese Pinyin candidates (supports 26-key letters, apostrophe `'`, and 9-key T9 digits).
      */
     fun getChineseCandidates(
         rawBuffer: String,
         customShortcuts: Map<String, String>,
         prefs: TypingPreferences,
         isT9: Boolean = false,
-        maxResults: Int = 18,
+        maxResults: Int = 36,
+        wordFrequencies: WordFrequencyTable = emptyMap(),
+        importedLexicon: ImportedLexiconIndex = ImportedLexiconIndex.EMPTY,
     ): List<CandidateItem> {
         val raw = rawBuffer.trim().lowercase()
         if (raw.isEmpty()) return emptyList()
 
         val results = mutableListOf<CandidateItem>()
-        val seenTexts = HashSet<String>()
+        val bestIndexByText = HashMap<String, Int>()
 
         fun addCandidate(item: CandidateItem) {
-            if (seenTexts.add(item.text)) {
-                results.add(item)
+            val isBuzz = !item.isCustomShortcut && (item.isBuzzword || item.text in PinyinLexicon.buzzwordSet)
+            val normalizedItem = if (isBuzz != item.isBuzzword) item.copy(isBuzzword = isBuzz) else item
+            val existingIdx = bestIndexByText[normalizedItem.text]
+            if (existingIdx == null) {
+                bestIndexByText[normalizedItem.text] = results.size
+                results.add(normalizedItem)
+            } else if (normalizedItem.score < results[existingIdx].score) {
+                results[existingIdx] = normalizedItem
             }
         }
 
@@ -108,115 +149,231 @@ object SmartTypingEngine {
                     entry.t9.startsWith(raw) && raw.length >= 2 -> 0.9f + (entry.t9.length - raw.length) * 0.18f
                     else -> continue
                 }
-                entry.words.take(4).forEachIndexed { idx, w ->
+                val entryFreq = wordFrequencies[entry.pinyin].orEmpty()
+                val prioritizedWords = (entry.words.filter { it in entryFreq } + entry.words.take(6)).distinct()
+                prioritizedWords.forEachIndexed { idx, w ->
+                    val isBuzz = w in PinyinLexicon.buzzwordSet
+                    val buzzPenalty = if (isBuzz) 1.25f else 0f
                     addCandidate(
                         CandidateItem(
                             text = w,
                             matchedInput = entry.pinyin,
-                            score = baseScore + idx * 0.08f,
+                            isBuzzword = isBuzz,
+                            score = baseScore + buzzPenalty + idx * 0.06f,
                         ),
                     )
                 }
-            }
-            return results.sortedBy { it.score }.take(maxResults)
-        }
-
-        // 3. Exact Pinyin match — absolute priority, zero fake typo warnings!
-        val exactWords = PinyinLexicon.exactMap[raw]
-        val hasExactMatch = !exactWords.isNullOrEmpty()
-        if (hasExactMatch) {
-            exactWords.forEachIndexed { idx, w ->
-                addCandidate(
-                    CandidateItem(
-                        text = w,
-                        matchedInput = raw,
-                        isAutoFixed = false,
-                        score = idx * 0.05f,
-                    ),
-                )
-            }
-            // Add clean multi-character prefix completions (e.g. "mao" -> "猫咪", "毛衣", "帽子")
-            for (entry in PinyinLexicon.entries) {
-                val py = entry.pinyin
-                if (py != raw && py.startsWith(raw) && raw.length >= 2 && py.length <= raw.length + 5) {
-                    val penalty = 0.55f + (py.length - raw.length) * 0.12f
-                    entry.words.take(2).forEachIndexed { idx, w ->
-                        if (w.length >= 2) {
+                if (entry.t9 == raw && entryFreq.isNotEmpty()) {
+                    entryFreq.forEach { (learnedWord, _) ->
+                        if (learnedWord !in prioritizedWords) {
                             addCandidate(
                                 CandidateItem(
-                                    text = w,
-                                    matchedInput = py,
-                                    isAutoFixed = false,
-                                    score = penalty + idx * 0.08f,
+                                    text = learnedWord,
+                                    matchedInput = entry.pinyin,
+                                    isBuzzword = learnedWord in PinyinLexicon.buzzwordSet,
+                                    score = 0.25f,
                                 ),
                             )
                         }
                     }
                 }
             }
-            // Keep raw English buffer at very end in case user meant Latin letters
-            addCandidate(CandidateItem(text = rawBuffer, matchedInput = rawBuffer, score = 99f))
-            return results.sortedBy { it.score }.take(maxResults)
+            if (importedLexicon.size > 0) {
+                importedLexicon.byT9[raw].orEmpty().take(8).forEachIndexed { idx, imp ->
+                    addCandidate(
+                        CandidateItem(
+                            text = imp.word,
+                            matchedInput = imp.pinyin,
+                            fixHint = imp.sourceTag,
+                            score = 0.03f + idx * 0.04f,
+                        ),
+                    )
+                }
+            }
+            return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = true, maxResults = maxResults)
         }
 
-        val normalizedRawFuzzy = if (prefs.fuzzyPinyin) normalizeFuzzy(raw) else raw
-        val isValidPrefix = PinyinLexicon.entries.any { it.pinyin.startsWith(raw) } ||
-            FullPinyinSyllables.map.keys.any { it.startsWith(raw) }
+        val dp = computeDpPaths(raw, importedLexicon)
+        val fullPaths = dp[raw.length]
 
-        // 4. Multi-syllable exact segmentation (e.g. "xiaomaohenkeai" -> "小猫很可爱")
-        if (raw.length >= 4) {
-            val exactSegmented = greedySegment(raw, prefs, allowTypo = false)
-            if (exactSegmented != null && exactSegmented.text.length >= 2 && !exactSegmented.hadFix) {
+        // 3. Exact match (single syllable or exact lexicon phrase or apostrophe phrase or imported dict)
+        val apostropheExact = if (raw.contains('\'')) PinyinLexicon.apostrophePhraseMap[raw] else null
+        val exactWords = when {
+            apostropheExact != null -> apostropheExact
+            !raw.contains('\'') -> PinyinLexicon.exactMap[raw]
+            else -> null
+        }
+        val compactExactKey = raw.replace("'", "")
+        val importedExact = if (!raw.contains('\'') || apostropheExact == null) {
+            importedLexicon.byPinyin[compactExactKey].orEmpty()
+        } else emptyList()
+        val hasExactMatch = !exactWords.isNullOrEmpty() || importedExact.isNotEmpty()
+        if (hasExactMatch) {
+            exactWords.orEmpty().forEachIndexed { idx, w ->
+                val isBuzz = w in PinyinLexicon.buzzwordSet
+                val buzzPenalty = if (isBuzz) 1.25f else 0f
                 addCandidate(
                     CandidateItem(
-                        text = exactSegmented.text,
-                        matchedInput = exactSegmented.pinyinDisplay,
+                        text = w,
+                        matchedInput = raw,
                         isAutoFixed = false,
-                        score = 0.12f,
+                        isBuzzword = isBuzz,
+                        score = buzzPenalty + idx * 0.04f,
+                    ),
+                )
+            }
+
+            importedExact.take(16).forEachIndexed { idx, imp ->
+                val isBuzz = imp.word in PinyinLexicon.buzzwordSet
+                val baseRank = if (imp.word.length == 1) 0.28f else 0.03f
+                addCandidate(
+                    CandidateItem(
+                        text = imp.word,
+                        matchedInput = imp.pinyin,
+                        isAutoFixed = false,
+                        fixHint = imp.sourceTag,
+                        isBuzzword = isBuzz,
+                        score = (if (isBuzz) 1.25f else baseRank) + idx * 0.025f,
+                    ),
+                )
+            }
+
+            // Multi-char prefix completions (e.g. "mao" -> "猫咪", "毛衣", "帽子")
+            val compactRaw = raw.replace("'", "")
+            for (entry in PinyinLexicon.entries) {
+                val py = entry.pinyin
+                if (py != compactRaw && py.startsWith(compactRaw) && compactRaw.length >= 2 && py.length <= compactRaw.length + 5) {
+                    val penalty = 0.85f + (py.length - compactRaw.length) * 0.10f
+                    entry.words.take(2).forEachIndexed { idx, w ->
+                        if (w.length >= 2) {
+                            val isBuzz = w in PinyinLexicon.buzzwordSet
+                            addCandidate(
+                                CandidateItem(
+                                    text = w,
+                                    matchedInput = py,
+                                    isAutoFixed = false,
+                                    isBuzzword = isBuzz,
+                                    score = penalty + (if (isBuzz) 1.25f else 0f) + idx * 0.07f,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // If this exact match is a multi-syllable phrase (or apostrophe phrase), also offer
+            // DP alternative homophones & first-syllable characters for step-by-step selection.
+            if (raw.contains('\'') || !FullPinyinSyllables.map.containsKey(raw)) {
+                emitDpCandidates(raw, dp, fullPaths, baseOffset = 0.55f, importedLexicon = importedLexicon, addCandidate = ::addCandidate)
+            }
+
+            addCandidate(CandidateItem(text = rawBuffer, matchedInput = rawBuffer, score = 99f))
+            return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = false, maxResults = maxResults)
+        }
+
+        val compactRaw = raw.replace("'", "")
+        val normalizedRawFuzzy = if (prefs.fuzzyPinyin) normalizeFuzzy(compactRaw) else compactRaw
+        val importedShorthand = if (!raw.contains('\'') && compactRaw.length >= 2) {
+            importedLexicon.byInitials[compactRaw].orEmpty()
+        } else emptyList()
+
+        // Imported lexicon shorthand initials ("打首字母秒出") & learned UserDB multi-char phrase initials
+        if (importedShorthand.isNotEmpty()) {
+            importedShorthand.take(8).forEachIndexed { idx, imp ->
+                addCandidate(
+                    CandidateItem(
+                        text = imp.word,
+                        matchedInput = imp.pinyin,
+                        fixHint = imp.sourceTag,
+                        score = 0.16f + idx * 0.04f,
                     ),
                 )
             }
         }
+        if (!raw.contains('\'') && compactRaw.length >= 2 && wordFrequencies.isNotEmpty()) {
+            var learnedShorthandIdx = 0
+            for ((learnedPy, wordMap) in wordFrequencies) {
+                if (learnedPy.length <= compactRaw.length) continue
+                for ((word, stat) in wordMap) {
+                    if (stat.count < 2 || word.length != compactRaw.length) continue
+                    val initials = RimeDictParser.inferInitialsForChinese(word)
+                    if (initials == compactRaw) {
+                        addCandidate(
+                            CandidateItem(
+                                text = word,
+                                matchedInput = learnedPy,
+                                fixHint = "记忆简拼",
+                                score = 0.14f + learnedShorthandIdx * 0.03f,
+                            ),
+                        )
+                        learnedShorthandIdx++
+                        if (learnedShorthandIdx >= 4) break
+                    }
+                }
+                if (learnedShorthandIdx >= 4) break
+            }
+        }
 
-        // 5. Shorthand initials, prefix completions, and real typo recovery ONLY when not a valid prefix
+        val isValidLexiconPrefix = !raw.contains('\'') && (
+            PinyinLexicon.entries.any { it.pinyin.startsWith(raw) } ||
+                allSyllables.any { it.startsWith(raw) }
+            )
+
+        // Check partial valid prefix (e.g. "wox" = valid "wo" + prefix "x", or "shijiehenm")
+        val partialReachEnd = findPartialReachableEnd(raw, dp)
+        val isPartialValidPinyin = partialReachEnd > 0
+        val hasValidSegmentation = fullPaths.isNotEmpty()
+        val hasShorthandMatch = !raw.contains('\'') && raw.length >= 2 && (
+            PinyinLexicon.entries.any { it.initials == raw } ||
+                importedShorthand.isNotEmpty()
+            )
+
+        // 4. Full DP Pinyin segmentation + partial prefix words + first-syllable step-by-step characters
+        if (hasValidSegmentation) {
+            emitDpCandidates(raw, dp, fullPaths, baseOffset = 0.08f, importedLexicon = importedLexicon, addCandidate = ::addCandidate)
+        } else if (isPartialValidPinyin) {
+            emitPartialPrefixCandidates(raw, dp, partialReachEnd, importedLexicon = importedLexicon, addCandidate = ::addCandidate)
+        }
+
+        // 5. Shorthand initials, lexicon prefix completions, fuzzy Pinyin, and real typo recovery
         for (entry in PinyinLexicon.entries) {
             val py = entry.pinyin
 
-            // Shorthand initials (e.g., "xm" -> "小猫", "jt" -> "今天", "srf" -> "输入法")
-            if (raw.length >= 2 && entry.initials == raw) {
+            // Shorthand initials (e.g. "xm" -> "小猫", "jt" -> "今天", "srf" -> "输入法")
+            if (!raw.contains('\'') && raw.length >= 2 && entry.initials == raw) {
                 entry.words.take(2).forEachIndexed { idx, w ->
                     addCandidate(
                         CandidateItem(
                             text = w,
                             matchedInput = py,
                             fixHint = "简拼",
-                            score = 0.25f + idx * 0.1f,
+                            score = 0.25f + idx * 0.10f,
                         ),
                     )
                 }
                 continue
             }
 
-            // Prefix completions (e.g. "xia" -> "xiao" / "xiaomao" / "xiexie")
-            if (py.startsWith(raw) && raw.length >= 1 && py.length <= raw.length + 4) {
-                val penalty = 0.52f + (py.length - raw.length) * 0.14f
+            // Lexicon prefix completions (e.g. "xia" -> "小猫", "shur" -> "输入法")
+            if (!raw.contains('\'') && py.startsWith(raw) && raw.isNotEmpty() && py.length <= raw.length + 4) {
+                val penalty = 0.52f + (py.length - raw.length) * 0.12f
                 entry.words.take(2).forEachIndexed { idx, w ->
                     addCandidate(
                         CandidateItem(
                             text = w,
                             matchedInput = py,
-                            score = penalty + idx * 0.1f,
+                            score = penalty + idx * 0.09f,
                         ),
                     )
                 }
                 continue
             }
 
-            // Do NOT fire fuzzy/typo correction while user is still mid-way typing a valid Pinyin prefix!
-            if (isValidPrefix) continue
+            // Never fire fuzzy/typo correction while user is typing a valid single-word/syllable prefix
+            if (isValidLexiconPrefix) continue
 
-            // Fuzzy Pinyin match (only for length >= 3 and non-prefix buffers like "zinen" -> "智能")
-            if (prefs.fuzzyPinyin && raw.length >= 3 && normalizeFuzzy(py) == normalizedRawFuzzy) {
+            // Fuzzy Pinyin (e.g. "zinen" -> "智能" even though "zi"+"nen" also segments)
+            if (prefs.fuzzyPinyin && compactRaw.length >= 3 && normalizeFuzzy(py) == normalizedRawFuzzy) {
                 entry.words.take(2).forEachIndexed { idx, w ->
                     addCandidate(
                         CandidateItem(
@@ -224,15 +381,26 @@ object SmartTypingEngine {
                             matchedInput = py,
                             isAutoFixed = true,
                             fixHint = "模糊音 · $py",
-                            score = 0.42f + idx * 0.1f,
+                            score = (if (hasValidSegmentation) 0.42f else 0.35f) + idx * 0.09f,
                         ),
                     )
                 }
                 continue
             }
 
-            // Real typo correction (ONLY runs when raw is neither valid Pinyin nor a valid prefix)
-            if (prefs.neighborTypoFix && raw.length >= 3 && py.length >= 3) {
+            // Real fat-finger typo correction: NEVER runs when input is completely valid Pinyin or valid shorthand!
+            if (hasValidSegmentation || hasShorthandMatch) continue
+
+            if (prefs.neighborTypoFix && !raw.contains('\'') && raw.length >= 3 && py.length >= 3) {
+                val doubleTap = hasDoubleTap(raw, py)
+                val transposed = isTransposition(raw, py)
+                val isHighConfidencePhraseEdit = raw.length >= 4 &&
+                    PinyinLexicon.phraseMap.containsKey(py) &&
+                    (doubleTap || transposed || QwertyAdjacency.weightedDistance(raw, py, 0.85f) <= 0.82f)
+                // If partial Pinyin prefix (e.g. "wox" or "jintain" or "niho"), only fix high-confidence
+                // full-word edits against real phrases (never hijack valid mid-typing prefixes).
+                if (isPartialValidPinyin && !isHighConfidencePhraseEdit) continue
+
                 val maxAllowed = when {
                     raw.length <= 4 -> 1.15f
                     raw.length <= 7 -> 1.75f
@@ -240,15 +408,22 @@ object SmartTypingEngine {
                 }
                 val dist = QwertyAdjacency.weightedDistance(raw, py, maxAllowed)
                 if (dist < maxAllowed) {
-                    val doubleTap = hasDoubleTap(raw, py)
-                    val transposed = isTransposition(raw, py)
                     val hint = when {
                         transposed -> "颠倒 · $py"
                         doubleTap -> "去重 · $py"
                         raw.length < py.length -> "补全 · $py"
                         else -> "纠错 · $py"
                     }
-                    val baseBoost = if (doubleTap || transposed) 0.28f else 0.50f
+                    val baseBoost = when {
+                        transposed || doubleTap -> 0.08f
+                        isPartialValidPinyin -> 0.12f
+                        else -> 0.48f
+                    }
+                    val distWeight = when {
+                        transposed || doubleTap -> 0.12f
+                        isPartialValidPinyin -> 0.10f
+                        else -> 0.65f
+                    }
                     entry.words.take(2).forEachIndexed { idx, w ->
                         addCandidate(
                             CandidateItem(
@@ -256,7 +431,7 @@ object SmartTypingEngine {
                                 matchedInput = py,
                                 isAutoFixed = true,
                                 fixHint = hint,
-                                score = baseBoost + dist * 0.65f + idx * 0.15f,
+                                score = baseBoost + dist * distWeight + idx * 0.14f,
                             ),
                         )
                     }
@@ -264,9 +439,9 @@ object SmartTypingEngine {
             }
         }
 
-        // 6. Fallback fuzzy segmentation if nothing exact matched
-        if (results.none { !it.isAutoFixed } && raw.length >= 4) {
-            val segmented = greedySegment(raw, prefs, allowTypo = true)
+        // 6. Fallback fuzzy/typo segmentation if no clean Chinese candidates matched yet
+        if (results.none { !it.isAutoFixed } && !raw.contains('\'') && raw.length >= 4) {
+            val segmented = fallbackTypoSegment(raw, prefs)
             if (segmented != null && segmented.text.length >= 2) {
                 addCandidate(
                     CandidateItem(
@@ -283,7 +458,133 @@ object SmartTypingEngine {
         // Offer raw Latin buffer as final choice
         addCandidate(CandidateItem(text = rawBuffer, matchedInput = rawBuffer, score = 99f))
 
-        return results.sortedBy { it.score }.take(maxResults)
+        return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = false, maxResults = maxResults)
+    }
+
+    private fun primaryFrequencyKey(rawBuffer: String): String {
+        val raw = rawBuffer.trim().lowercase()
+        if (raw.isEmpty()) return ""
+        return if (raw.contains('\'') && PinyinLexicon.apostrophePhraseMap.containsKey(raw)) {
+            raw
+        } else {
+            raw.replace("'", "")
+        }
+    }
+
+    private fun lookupStat(
+        item: CandidateItem,
+        primaryKey: String,
+        isT9: Boolean,
+        wordFrequencies: WordFrequencyTable,
+    ): WordFreqEntry? {
+        if (wordFrequencies.isEmpty()) return null
+        val isPartial = item.consumedLength in 1 until primaryKey.length
+        if (isPartial) {
+            val partialKey = item.matchedInput.trim().lowercase().replace("'", "")
+            return if (partialKey.isNotEmpty()) wordFrequencies[partialKey]?.get(item.text) else null
+        }
+        val direct = if (primaryKey.isNotEmpty()) wordFrequencies[primaryKey]?.get(item.text) else null
+        if (direct != null) return direct
+        val matchedKey = item.matchedInput.trim().lowercase().replace("'", "")
+        if (matchedKey.isNotEmpty() && (isT9 || matchedKey == primaryKey || item.isAutoFixed)) {
+            return wordFrequencies[matchedKey]?.get(item.text)
+        }
+        return null
+    }
+
+    private fun finalizeChineseCandidates(
+        rawBuffer: String,
+        results: MutableList<CandidateItem>,
+        wordFrequencies: WordFrequencyTable,
+        isT9: Boolean,
+        maxResults: Int,
+    ): List<CandidateItem> {
+        val rawTrim = rawBuffer.trim()
+        val primaryKey = primaryFrequencyKey(rawBuffer)
+
+        if (!isT9 && primaryKey.isNotEmpty() && wordFrequencies.isNotEmpty()) {
+            val existingTexts = results.mapTo(HashSet()) { it.text }
+            wordFrequencies[primaryKey].orEmpty().forEach { (word, stat) ->
+                if (!stat.isSuppressed && stat.count > 0 && word !in existingTexts) {
+                    val isBuzz = word in PinyinLexicon.buzzwordSet
+                    results.add(
+                        CandidateItem(
+                            text = word,
+                            matchedInput = primaryKey,
+                            isBuzzword = isBuzz,
+                            score = if (isBuzz) 1.35f else 0.25f,
+                            consumedLength = 0,
+                        ),
+                    )
+                }
+            }
+        }
+
+        val visibleResults = results.filter { item ->
+            if (item.score >= 90f || item.isCustomShortcut) return@filter true
+            val stat = lookupStat(item, primaryKey, isT9, wordFrequencies)
+            if (stat?.isSuppressed == true) return@filter false
+            val matchedKey = item.matchedInput.trim().lowercase().replace("'", "")
+            if (matchedKey.isNotEmpty() && wordFrequencies[matchedKey]?.get(item.text)?.isSuppressed == true) {
+                return@filter false
+            }
+            true
+        }
+
+        val comparator = Comparator<CandidateItem> { a, b ->
+            val aRaw = if (a.text == rawBuffer && a.score >= 90f) 1 else 0
+            val bRaw = if (b.text == rawBuffer && b.score >= 90f) 1 else 0
+            if (aRaw != bRaw) return@Comparator aRaw.compareTo(bRaw)
+
+            val aShortcut = if (a.isCustomShortcut && a.score <= -5f) 0 else 1
+            val bShortcut = if (b.isCustomShortcut && b.score <= -5f) 0 else 1
+            if (aShortcut != bShortcut) return@Comparator aShortcut.compareTo(bShortcut)
+
+            val aPartial = if (a.consumedLength in 1 until rawTrim.length) 1 else 0
+            val bPartial = if (b.consumedLength in 1 until rawTrim.length) 1 else 0
+            if (aPartial != bPartial) return@Comparator aPartial.compareTo(bPartial)
+
+            val aStat = lookupStat(a, primaryKey, isT9, wordFrequencies)
+            val bStat = lookupStat(b, primaryKey, isT9, wordFrequencies)
+            val aCount = aStat?.count ?: 0
+            val bCount = bStat?.count ?: 0
+            val aSeq = aStat?.lastUsedSeq ?: 0L
+            val bSeq = bStat?.lastUsedSeq ?: 0L
+
+            val aTier = when {
+                aCount >= 2 -> 0
+                !a.isBuzzword -> 1
+                else -> 2
+            }
+            val bTier = when {
+                bCount >= 2 -> 0
+                !b.isBuzzword -> 1
+                else -> 2
+            }
+            if (aTier != bTier) return@Comparator aTier.compareTo(bTier)
+
+            if (aTier == 0) {
+                if (aCount != bCount) return@Comparator bCount.compareTo(aCount)
+                if (a.isBuzzword != b.isBuzzword) return@Comparator a.isBuzzword.compareTo(b.isBuzzword)
+                if (aSeq != bSeq) return@Comparator bSeq.compareTo(aSeq)
+                return@Comparator a.score.compareTo(b.score)
+            }
+
+            if (aTier == 1) {
+                val aEff = if (aCount == 1 && a.score > 0.001f) maxOf(0.005f, a.score - 0.14f) else a.score
+                val bEff = if (bCount == 1 && b.score > 0.001f) maxOf(0.005f, b.score - 0.14f) else b.score
+                val cmp = aEff.compareTo(bEff)
+                if (cmp != 0) return@Comparator cmp
+                if (aCount != bCount) return@Comparator bCount.compareTo(aCount)
+                return@Comparator bSeq.compareTo(aSeq)
+            }
+
+            // Tier 2: unpromoted buzzwords (count < 2)
+            if (aCount != bCount) return@Comparator bCount.compareTo(aCount)
+            return@Comparator a.score.compareTo(b.score)
+        }
+
+        return visibleResults.sortedWith(comparator).take(maxResults)
     }
 
     /**
@@ -293,7 +594,8 @@ object SmartTypingEngine {
         currentWord: String,
         customShortcuts: Map<String, String>,
         prefs: TypingPreferences,
-        maxResults: Int = 10,
+        maxResults: Int = 12,
+        wordFrequencies: WordFrequencyTable = emptyMap(),
     ): List<CandidateItem> {
         val raw = currentWord.trim()
         if (raw.isEmpty()) return emptyList()
@@ -360,7 +662,35 @@ object SmartTypingEngine {
             addCandidate(CandidateItem(text = raw, matchedInput = lower, score = 2.4f))
         }
 
-        return results.sortedBy { it.score }.take(maxResults)
+        val freqMap = wordFrequencies[lower].orEmpty()
+        val visible = results.filter { item ->
+            if (item.isCustomShortcut || item.text == raw) return@filter true
+            val stat = freqMap[item.text] ?: wordFrequencies[item.matchedInput]?.get(item.text)
+            stat?.isSuppressed != true
+        }
+        return visible.sortedWith(
+            Comparator { a, b ->
+                val aShortcut = if (a.isCustomShortcut) 0 else 1
+                val bShortcut = if (b.isCustomShortcut) 0 else 1
+                if (aShortcut != bShortcut) return@Comparator aShortcut.compareTo(bShortcut)
+
+                val aStat = freqMap[a.text] ?: wordFrequencies[a.matchedInput]?.get(a.text)
+                val bStat = freqMap[b.text] ?: wordFrequencies[b.matchedInput]?.get(b.text)
+                val aCount = aStat?.count ?: 0
+                val bCount = bStat?.count ?: 0
+                val aTier = if (aCount >= 2) 0 else 1
+                val bTier = if (bCount >= 2) 0 else 1
+                if (aTier != bTier) return@Comparator aTier.compareTo(bTier)
+                if (aTier == 0) {
+                    if (aCount != bCount) return@Comparator bCount.compareTo(aCount)
+                    val seqCmp = (bStat?.lastUsedSeq ?: 0L).compareTo(aStat?.lastUsedSeq ?: 0L)
+                    if (seqCmp != 0) return@Comparator seqCmp
+                }
+                val aEff = if (aCount == 1 && a.score > 0.001f) maxOf(0.005f, a.score - 0.14f) else a.score
+                val bEff = if (bCount == 1 && b.score > 0.001f) maxOf(0.005f, b.score - 0.14f) else b.score
+                aEff.compareTo(bEff)
+            },
+        ).take(maxResults)
     }
 
     /**
@@ -389,9 +719,451 @@ object SmartTypingEngine {
         }
     }
 
+    val commonEmailDomains: List<String> = listOf(
+        "qq.com",
+        "163.com",
+        "gmail.com",
+        "126.com",
+        "outlook.com",
+        "icloud.com",
+        "foxmail.com",
+        "sina.com",
+        "hotmail.com",
+        "yahoo.com",
+    )
+
+    /**
+     * When [textBeforeCursor] ends with `@` or `@<domainPrefix>` (with no whitespace after `@`),
+     * returns matching email suffix candidates (`@qq.com`, `@163.com`, `@gmail.com`, ...).
+     * [CandidateItem.matchedInput] holds the exact suffix to append so tapping never duplicates `@`
+     * or already-typed domain characters.
+     */
+    fun getEmailDomainCandidates(textBeforeCursor: String): List<CandidateItem> {
+        val atIdx = textBeforeCursor.lastIndexOf('@')
+        if (atIdx < 0) return emptyList()
+        val afterAt = textBeforeCursor.substring(atIdx + 1)
+        if (afterAt.any { !it.isLetterOrDigit() && it != '.' && it != '-' }) return emptyList()
+        val lowerAfterAt = afterAt.lowercase()
+        return commonEmailDomains
+            .filter { domain ->
+                lowerAfterAt.isEmpty() || (domain.startsWith(lowerAfterAt) && domain != lowerAfterAt)
+            }
+            .mapIndexed { idx, domain ->
+                CandidateItem(
+                    text = "@$domain",
+                    matchedInput = domain.substring(lowerAfterAt.length),
+                    isPrediction = true,
+                    score = idx.toFloat(),
+                )
+            }
+    }
+
+    // ---- DP / Viterbi Pinyin Segmentation ----
+
+    private data class SegmentToken(
+        val pinyin: String,
+        val words: List<String>,
+        val start: Int,
+        val end: Int,
+        val isPhrase: Boolean,
+        val cost: Float,
+    )
+
+    private data class DpPath(
+        val tokens: List<SegmentToken>,
+        val cost: Float,
+    ) {
+        val displayPinyin: String
+            get() = tokens.joinToString("'") { it.pinyin }
+    }
+
+    private fun computeDpPaths(
+        raw: String,
+        importedLexicon: ImportedLexiconIndex = ImportedLexiconIndex.EMPTY,
+    ): Array<MutableList<DpPath>> {
+        val n = raw.length
+        val dp = Array(n + 1) { mutableListOf<DpPath>() }
+        dp[0].add(DpPath(emptyList(), 0f))
+
+        val maxBeam = 6
+        for (i in 0 until n) {
+            if (dp[i].isEmpty()) continue
+            if (dp[i].size > maxBeam) {
+                val best = dp[i]
+                    .sortedBy { it.cost }
+                    .distinctBy { it.displayPinyin }
+                    .take(maxBeam)
+                dp[i].clear()
+                dp[i].addAll(best)
+            }
+
+            if (raw[i] == '\'') {
+                dp[i + 1].addAll(dp[i])
+                continue
+            }
+
+            // 1. Apostrophe-explicit phrases crossing `'` (e.g. "xi'an" -> "西安")
+            val apostropheEndMax = minOf(n, i + 16)
+            for (j in (i + 2)..apostropheEndMax) {
+                val sub = raw.substring(i, j)
+                if (!sub.contains('\'') || raw[j - 1] == '\'') continue
+                val aphrases = PinyinLexicon.apostrophePhraseMap[sub] ?: continue
+                val token = SegmentToken(
+                    pinyin = sub,
+                    words = aphrases,
+                    start = i,
+                    end = j,
+                    isPhrase = true,
+                    cost = 0.75f + aphrases.first().length * 0.20f,
+                )
+                for (path in dp[i]) {
+                    dp[j].add(DpPath(path.tokens + token, path.cost + token.cost))
+                }
+            }
+
+            // 2. Contiguous letter spans without crossing `'`
+            var chunkEnd = i
+            while (chunkEnd < n && raw[chunkEnd] != '\'') {
+                chunkEnd++
+            }
+            val maxEnd = minOf(chunkEnd, i + 20)
+            for (j in (i + 1)..maxEnd) {
+                val slice = raw.substring(i, j)
+
+                val phrases = PinyinLexicon.phraseMap[slice]?.filter { it.length >= 2 }
+                val importedWords = if (slice.length >= 3 && importedLexicon.size > 0) {
+                    importedLexicon.byPinyin[slice]?.map { it.word }?.filter { it.length >= 2 }
+                } else null
+                val mergedPhrases = when {
+                    !phrases.isNullOrEmpty() && !importedWords.isNullOrEmpty() -> (phrases + importedWords).distinct()
+                    !phrases.isNullOrEmpty() -> phrases
+                    !importedWords.isNullOrEmpty() -> importedWords
+                    else -> null
+                }
+                if (!mergedPhrases.isNullOrEmpty()) {
+                    val token = SegmentToken(
+                        pinyin = slice,
+                        words = mergedPhrases,
+                        start = i,
+                        end = j,
+                        isPhrase = true,
+                        cost = 0.85f + mergedPhrases.first().length * 0.20f,
+                    )
+                    for (path in dp[i]) {
+                        dp[j].add(DpPath(path.tokens + token, path.cost + token.cost))
+                    }
+                }
+
+                val isIsolatedN = slice == "n" &&
+                    (i == 0 || raw[i - 1] == '\'') &&
+                    (j == n || raw[j] == '\'')
+                val syllableChars = if (slice == "n" && !isIsolatedN) null else FullPinyinSyllables.map[slice]
+                if (!syllableChars.isNullOrEmpty()) {
+                    val extraPenalty = if (slice.length == 1) 0.35f else 0f
+                    val token = SegmentToken(
+                        pinyin = slice,
+                        words = syllableChars,
+                        start = i,
+                        end = j,
+                        isPhrase = false,
+                        cost = 2.10f + extraPenalty,
+                    )
+                    for (path in dp[i]) {
+                        dp[j].add(DpPath(path.tokens + token, path.cost + token.cost))
+                    }
+                }
+            }
+        }
+
+        if (dp[n].size > maxBeam) {
+            val best = dp[n]
+                .sortedBy { it.cost }
+                .distinctBy { it.displayPinyin }
+                .take(maxBeam)
+            dp[n].clear()
+            dp[n].addAll(best)
+        } else {
+            dp[n].sortBy { it.cost }
+        }
+        return dp
+    }
+
+    /**
+     * Checks if some prefix `0 until end` has valid DP segmentation AND the remaining suffix
+     * is a valid syllable prefix (so the user is mid-typing a multi-syllable word/sentence).
+     */
+    private fun findPartialReachableEnd(raw: String, dp: Array<MutableList<DpPath>>): Int {
+        val n = raw.length
+        for (end in (n - 1) downTo 1) {
+            if (dp[end].isEmpty()) continue
+            val tail = raw.substring(end).trimStart('\'')
+            if (tail.isEmpty()) return end
+            if (!tail.contains('\'') && allSyllables.any { it.startsWith(tail) }) {
+                return end
+            }
+        }
+        return 0
+    }
+
+    private fun renderPathText(tokens: List<SegmentToken>): String {
+        if (tokens.isEmpty()) return ""
+        val sb = StringBuilder()
+        var idx = 0
+        while (idx < tokens.size) {
+            // Collapse 2 or 3 consecutive single syllables if they form an exact N-char phrase
+            // (e.g. "xi"+"an" -> "西安", "tian"+"an"+"men" -> "天安门")
+            if (idx + 2 < tokens.size &&
+                !tokens[idx].isPhrase && !tokens[idx + 1].isPhrase && !tokens[idx + 2].isPhrase
+            ) {
+                val joined3 = tokens[idx].pinyin + tokens[idx + 1].pinyin + tokens[idx + 2].pinyin
+                val tri = PinyinLexicon.phraseMap[joined3]?.firstOrNull { it.length == 3 }
+                if (tri != null) {
+                    sb.append(tri)
+                    idx += 3
+                    continue
+                }
+            }
+            if (idx + 1 < tokens.size && !tokens[idx].isPhrase && !tokens[idx + 1].isPhrase) {
+                val joined2 = tokens[idx].pinyin + tokens[idx + 1].pinyin
+                val bi = PinyinLexicon.phraseMap[joined2]?.firstOrNull { it.length == 2 }
+                    ?: PinyinLexicon.apostrophePhraseMap["${tokens[idx].pinyin}'${tokens[idx + 1].pinyin}"]
+                        ?.firstOrNull { it.length == 2 }
+                if (bi != null) {
+                    sb.append(bi)
+                    idx += 2
+                    continue
+                }
+            }
+            sb.append(tokens[idx].words.first())
+            idx++
+        }
+        return sb.toString()
+    }
+
+    private fun emitDpCandidates(
+        raw: String,
+        dp: Array<MutableList<DpPath>>,
+        fullPaths: List<DpPath>,
+        baseOffset: Float,
+        importedLexicon: ImportedLexiconIndex,
+        addCandidate: (CandidateItem) -> Unit,
+    ) {
+        // A. Full-buffer segmented sentences across top DP paths
+        fullPaths.forEachIndexed { pathIdx, path ->
+            val rendered = renderPathText(path.tokens)
+            if (rendered.isNotEmpty()) {
+                addCandidate(
+                    CandidateItem(
+                        text = rendered,
+                        matchedInput = path.displayPinyin,
+                        isAutoFixed = false,
+                        score = baseOffset + pathIdx * 0.14f,
+                        consumedLength = 0,
+                    ),
+                )
+            }
+        }
+
+        // B. Character variations on top multi-syllable path (e.g. "xiangei" -> 先给/现给/献给)
+        val comboPath = fullPaths.firstOrNull { it.tokens.size in 2..3 }
+        if (comboPath != null) {
+            val tokens = comboPath.tokens
+            if (tokens.size == 2) {
+                val w0 = tokens[0].words.take(5)
+                val w1 = tokens[1].words.take(3)
+                var comboIdx = 0
+                for (a in w0) {
+                    for (b in w1) {
+                        if (comboIdx >= 8) break
+                        addCandidate(
+                            CandidateItem(
+                                text = a + b,
+                                matchedInput = comboPath.displayPinyin,
+                                score = baseOffset + 0.18f + comboIdx * 0.05f,
+                                consumedLength = 0,
+                            ),
+                        )
+                        comboIdx++
+                    }
+                }
+            } else if (tokens.size == 3) {
+                val w0 = tokens[0].words.take(3)
+                val w1 = tokens[1].words.take(2)
+                val w2 = tokens[2].words.take(2)
+                var comboIdx = 0
+                for (a in w0) {
+                    for (b in w1) {
+                        for (c in w2) {
+                            if (comboIdx >= 6) break
+                            addCandidate(
+                                CandidateItem(
+                                    text = a + b + c,
+                                    matchedInput = comboPath.displayPinyin,
+                                    score = baseOffset + 0.22f + comboIdx * 0.06f,
+                                    consumedLength = 0,
+                                ),
+                            )
+                            comboIdx++
+                        }
+                    }
+                }
+            }
+        }
+
+        // C. Step-by-step partial prefix words (e.g. "shijiehenmeihao" -> "世界" consumes 6)
+        emitPrefixWordsFromStart(raw, dp, fullPaths.isNotEmpty(), baseOffset + 0.36f, importedLexicon, addCandidate)
+
+        // D. Step-by-step first-syllable single characters (so any exact character can always be picked!)
+        val seenFirstTokens = HashSet<Pair<Int, Int>>()
+        fullPaths.forEachIndexed { pathIdx, path ->
+            val first = path.tokens.firstOrNull() ?: return@forEachIndexed
+            val singleEnd = findLeadingSyllableEnd(raw, first)
+
+            if (first.isPhrase && first.end < raw.length) {
+                if (seenFirstTokens.add(first.start to first.end)) {
+                    first.words.take(4).forEachIndexed { idx, w ->
+                        addCandidate(
+                            CandidateItem(
+                                text = w,
+                                matchedInput = first.pinyin,
+                                score = baseOffset + 0.35f + idx * 0.05f,
+                                consumedLength = first.end,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            if (singleEnd < raw.length && seenFirstTokens.add(0 to singleEnd)) {
+                val py = raw.substring(0, singleEnd)
+                val chars = FullPinyinSyllables.map[py].orEmpty()
+                chars.take(16).forEachIndexed { idx, ch ->
+                    addCandidate(
+                        CandidateItem(
+                            text = ch,
+                            matchedInput = py,
+                            score = baseOffset + 0.58f + pathIdx * 0.12f + idx * 0.03f,
+                            consumedLength = singleEnd,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun findLeadingSyllableEnd(raw: String, firstToken: SegmentToken): Int {
+        if (!firstToken.isPhrase) return firstToken.end
+        val py = firstToken.pinyin
+        if (py.contains('\'')) {
+            val sub = py.substringBefore('\'')
+            if (FullPinyinSyllables.map.containsKey(sub)) return sub.length
+        }
+        val splitCandidates = (1 until py.length).filter { len ->
+            val head = py.substring(0, len)
+            val tail = py.substring(len)
+            FullPinyinSyllables.map.containsKey(head) &&
+                FullPinyinSyllables.allSyllablesSorted.any { tail.startsWith(it) }
+        }
+        if (splitCandidates.isNotEmpty()) {
+            val cleanSplit = splitCandidates.firstOrNull { len ->
+                val tail = py.substring(len)
+                FullPinyinSyllables.map.containsKey(tail) || computeDpPaths(tail)[tail.length].isNotEmpty()
+            }
+            if (cleanSplit != null) return cleanSplit
+        }
+        return FullPinyinSyllables.allSyllablesSorted
+            .firstOrNull { raw.startsWith(it) && py.startsWith(it) }
+            ?.length ?: firstToken.end
+    }
+
+    private fun emitPartialPrefixCandidates(
+        raw: String,
+        dp: Array<MutableList<DpPath>>,
+        reachEnd: Int,
+        importedLexicon: ImportedLexiconIndex,
+        addCandidate: (CandidateItem) -> Unit,
+    ) {
+        val prefixPaths = dp[reachEnd]
+        prefixPaths.forEachIndexed { pathIdx, path ->
+            val text = renderPathText(path.tokens)
+            if (text.isNotEmpty()) {
+                addCandidate(
+                    CandidateItem(
+                        text = text,
+                        matchedInput = path.displayPinyin,
+                        score = 0.22f + pathIdx * 0.12f,
+                        consumedLength = reachEnd,
+                    ),
+                )
+            }
+        }
+
+        emitPrefixWordsFromStart(raw, dp, requireFullTail = false, baseScore = 0.34f, importedLexicon = importedLexicon, addCandidate = addCandidate)
+
+        val firstToken = prefixPaths.firstOrNull()?.tokens?.firstOrNull()
+        if (firstToken != null) {
+            val singleEnd = findLeadingSyllableEnd(raw, firstToken)
+            if (singleEnd in 1 until raw.length) {
+                val py = raw.substring(0, singleEnd)
+                FullPinyinSyllables.map[py].orEmpty().take(12).forEachIndexed { idx, ch ->
+                    addCandidate(
+                        CandidateItem(
+                            text = ch,
+                            matchedInput = py,
+                            score = 0.68f + idx * 0.03f,
+                            consumedLength = singleEnd,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun emitPrefixWordsFromStart(
+        raw: String,
+        dp: Array<MutableList<DpPath>>,
+        requireFullTail: Boolean,
+        baseScore: Float,
+        importedLexicon: ImportedLexiconIndex,
+        addCandidate: (CandidateItem) -> Unit,
+    ) {
+        val n = raw.length
+        for (end in (n - 1) downTo 2) {
+            val slice = raw.substring(0, end)
+            if (slice.contains('\'')) continue
+            val corePhrases = PinyinLexicon.phraseMap[slice]?.filter { it.length >= 2 }.orEmpty()
+            val impPhrases = if (slice.length >= 3 && importedLexicon.size > 0) {
+                importedLexicon.byPinyin[slice]?.map { it.word }?.filter { it.length >= 2 }.orEmpty()
+            } else emptyList()
+            val phrases = (corePhrases + impPhrases).distinct()
+            if (phrases.isEmpty()) continue
+            val tail = raw.substring(end).trimStart('\'')
+            if (tail.isEmpty()) continue
+
+            val tailValid = if (requireFullTail) {
+                // Verify remaining suffix can be segmented (at least starts with a valid syllable)
+                FullPinyinSyllables.allSyllablesSorted.any { tail.startsWith(it) }
+            } else {
+                dp[end].isNotEmpty() && allSyllables.any { it.startsWith(tail) || tail.startsWith(it) }
+            }
+            if (!tailValid) continue
+
+            phrases.take(4).forEachIndexed { idx, w ->
+                addCandidate(
+                    CandidateItem(
+                        text = w,
+                        matchedInput = slice,
+                        score = baseScore + (n - end) * 0.008f + idx * 0.05f,
+                        consumedLength = end,
+                    ),
+                )
+            }
+        }
+    }
+
     private data class SegmentedResult(val text: String, val pinyinDisplay: String, val hadFix: Boolean)
 
-    private fun greedySegment(raw: String, prefs: TypingPreferences, allowTypo: Boolean): SegmentedResult? {
+    private fun fallbackTypoSegment(raw: String, prefs: TypingPreferences): SegmentedResult? {
         val outWords = StringBuilder()
         val outPy = mutableListOf<String>()
         var idx = 0
@@ -411,7 +1183,7 @@ object SmartTypingEngine {
                     matched = true
                     break
                 }
-                if (allowTypo && prefs.fuzzyPinyin && slice.length >= 2) {
+                if (prefs.fuzzyPinyin && slice.length >= 2) {
                     val norm = normalizeFuzzy(slice)
                     val fuzzy = PinyinLexicon.entries.firstOrNull {
                         it.pinyin.length in (slice.length - 1)..(slice.length + 1) &&
@@ -428,7 +1200,7 @@ object SmartTypingEngine {
                 }
             }
             if (!matched) {
-                if (allowTypo && prefs.neighborTypoFix && raw.length - idx >= 3) {
+                if (prefs.neighborTypoFix && raw.length - idx >= 3) {
                     val chunkEnd = minOf(raw.length, idx + 4)
                     val slice = raw.substring(idx, chunkEnd)
                     val bestEntry = PinyinLexicon.entries
