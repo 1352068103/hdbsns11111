@@ -513,6 +513,12 @@ class AppSmokeRobolectricTest {
 
         val nhm = com.example.engine.SmartTypingEngine.getChineseCandidates("nhm", emptyMap(), prefs)
         assertEquals("你好吗", nhm.first().text)
+
+        val segmentedNhm = com.example.engine.SmartTypingEngine.getChineseCandidates("n'h'm", emptyMap(), prefs)
+        assertTrue(
+            "Explicitly segmented initials n'h'm should still produce Chinese shorthand candidates: ${segmentedNhm.take(8).map { it.text }}",
+            segmentedNhm.any { it.text == "你好吗" },
+        )
         val bzd = com.example.engine.SmartTypingEngine.getChineseCandidates("bzd", emptyMap(), prefs)
         assertEquals("不知道", bzd.first().text)
         val jtm = com.example.engine.SmartTypingEngine.getChineseCandidates("jtm", emptyMap(), prefs)
