@@ -26,11 +26,13 @@ data class TypingPreferences(
     val keyPopup: Boolean = true,
     val showNumberRow: Boolean = false,
     val keyHeightScale: Float = 1.0f, // 0.85f..1.30f (base 50dp, letter 53dp)
+    val keyWidthScale: Float = 1.12f, // 0.90f..1.30f; redistributes row width toward typing keys
+    val keySpacingScale: Float = 1.0f, // 0.60f..1.60f
 )
 
 /**
- * Core deterministic on-device engine shared by both the in-app Compose Typing Lab
- * and the real Android system InputMethodService.
+ * Core deterministic on-device engine used by the real Android system InputMethodService.
+ * The in-app Compose Typing Lab is a temporary test surface, not a second keyboard product.
  *
  * Uses top-K dynamic programming (Viterbi) Pinyin segmentation over ~415 standard Mandarin
  * syllables + multi-character phrases, with step-by-step partial prefix selection (`consumedLength`),
@@ -264,7 +266,7 @@ object SmartTypingEngine {
                     )
                 }
             }
-            return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = true, maxResults = if (isSingleInitialLookup) maxOf(maxResults, 120) else maxResults)
+            return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = true, maxResults = if (isSingleInitialLookup || raw.contains('\'')) maxOf(maxResults, if (raw.contains('\'')) 480 else 240) else maxResults)
         }
 
         val dp = computeDpPaths(raw, importedLexicon)
@@ -335,6 +337,21 @@ object SmartTypingEngine {
                 }
             }
 
+            // Imported dictionary phrases also participate in live full-Pinyin prefix completion.
+            // The prefix index avoids scanning tens of thousands of imported entries per keystroke.
+            if (compactRaw.length >= 2) {
+                importedLexicon.findPinyinPrefix(compactRaw, 8).forEachIndexed { idx, imp ->
+                    addCandidate(
+                        CandidateItem(
+                            text = imp.word,
+                            matchedInput = imp.pinyin,
+                            fixHint = imp.sourceTag,
+                            score = 0.88f + (imp.pinyin.length - compactRaw.length) * 0.08f - idx * 0.025f,
+                        ),
+                    )
+                }
+            }
+
             // If this exact match is a multi-syllable phrase (or apostrophe phrase), also offer
             // DP alternative homophones & first-syllable characters for step-by-step selection.
             if (raw.contains('\'') || !FullPinyinSyllables.map.containsKey(raw)) {
@@ -342,7 +359,7 @@ object SmartTypingEngine {
             }
 
             addCandidate(CandidateItem(text = rawBuffer, matchedInput = rawBuffer, score = 99f))
-            return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = false, maxResults = maxResults)
+            return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = false, maxResults = if (isSingleInitialLookup || raw.contains('\'')) maxOf(maxResults, if (raw.contains('\'')) 480 else 240) else maxResults)
         }
 
         val compactRaw = raw.replace("'", "")
@@ -374,6 +391,61 @@ object SmartTypingEngine {
                             ),
                         )
                     }
+            }
+
+            // Every completed initial segment remains independently selectable,
+            // including the single remaining segment after a previous selection.
+            // For x'c'mmm, selecting an x-initial character leaves c'mmm,
+            // which must still expose the c-initial character candidates.
+            completedInitials.forEachIndexed { index, chunk ->
+                val chunkConsumedLength = completedInitials.take(index + 1).sumOf { it.length } + index
+                val segmentInput = raw.substring(0, chunkConsumedLength)
+                PinyinLexicon.singleInitialChars[chunk[0]].orEmpty()
+                    .forEachIndexed { charIndex, character ->
+                        addCandidate(
+                            CandidateItem(
+                                text = character,
+                                matchedInput = segmentInput,
+                                fixHint = "分词声母",
+                                score = 0.34f + index * 0.08f + charIndex * 0.012f,
+                                consumedLength = chunkConsumedLength,
+                            ),
+                        )
+                    }
+
+                // Mirror one-key initial lookup: discover all first characters
+                // from the full lexicon, not only the ten starter characters.
+                var expandedIndex = 0
+                for (entry in PinyinLexicon.entries) {
+                    if (!entry.pinyin.startsWith(chunk[0])) continue
+                    for (word in entry.words) {
+                        val firstChar = word.firstOrNull() ?: continue
+                        if (firstChar !in '\u4e00'..'\u9fff') continue
+                        addCandidate(
+                            CandidateItem(
+                                text = firstChar.toString(),
+                                matchedInput = segmentInput,
+                                fixHint = "分词声母",
+                                score = 0.65f + index * 0.08f + expandedIndex++ * 0.0005f,
+                                consumedLength = chunkConsumedLength,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Partial full-Pinyin lookup against imported dictionaries (including long phrases).
+        if (!raw.contains('\'') && compactRaw.length in 2..12) {
+            importedLexicon.findPinyinPrefix(compactRaw, 8).forEachIndexed { idx, imp ->
+                addCandidate(
+                    CandidateItem(
+                        text = imp.word,
+                        matchedInput = imp.pinyin,
+                        fixHint = imp.sourceTag,
+                        score = 0.88f + (imp.pinyin.length - compactRaw.length) * 0.08f - idx * 0.025f,
+                    ),
+                )
             }
         }
 
@@ -638,7 +710,7 @@ object SmartTypingEngine {
         // Offer raw Latin buffer as final choice
         addCandidate(CandidateItem(text = rawBuffer, matchedInput = rawBuffer, score = 99f))
 
-        return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = false, maxResults = maxResults)
+        return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = false, maxResults = if (isSingleInitialLookup || raw.contains('\'')) maxOf(maxResults, if (raw.contains('\'')) 480 else 240) else maxResults)
     }
 
     private fun primaryFrequencyKey(rawBuffer: String): String {

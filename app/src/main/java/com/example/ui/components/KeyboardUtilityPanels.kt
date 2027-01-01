@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.OpenWith
@@ -82,6 +83,7 @@ fun KeyboardQuickToolStrip(
     onQuickPaste: () -> Unit,
     onQuickCopy: () -> Unit,
     onOpenEditCursor: () -> Unit,
+    onAiCorrection: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -140,6 +142,16 @@ fun KeyboardQuickToolStrip(
             modifier = Modifier
                 .weight(1.15f)
                 .testTag("toolbar_edit_cursor"),
+        )
+        ToolbarPillButton(
+            label = "AI纠错",
+            icon = Icons.Filled.Edit,
+            selected = false,
+            onClick = onAiCorrection,
+            contentDesc = "AI纠错",
+            modifier = Modifier
+                .weight(0.9f)
+                .testTag("toolbar_ai_correction"),
         )
     }
 }

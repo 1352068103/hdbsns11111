@@ -10,6 +10,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,10 +31,12 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.KeyboardCapslock
 import androidx.compose.material.icons.filled.SpaceBar
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -117,20 +121,31 @@ fun TactileComposeKeyboard(
     onInsertKaomoji: (String) -> Unit = {},
     onCheckEmojiUpdate: () -> Unit = {},
     onClearDraft: () -> Unit = {},
+    onAiCorrection: () -> Unit = {},
     maxKeyboardHeight: Dp? = null,
     modifier: Modifier = Modifier,
 ) {
     val kb = LocalKeyboardColors.current
     val haptic = LocalHapticFeedback.current
+    var showMoreSymbols by remember { mutableStateOf(false) }
     val isCompactHeight = maxKeyboardHeight != null && maxKeyboardHeight < 300.dp
     val toolbarHeight = if (isCompactHeight) 32.dp else 38.dp
     val candidateHeight = if (isCompactHeight) 34.dp else 46.dp
     val trayVertPad = if (isCompactHeight) 3.dp else 5.dp
-    val rowGap = if (isCompactHeight) 3.dp else 6.dp
-    val rowCount = if (layoutMode == KeyboardLayoutMode.QWERTY && prefs.showNumberRow) 5 else 4
+    val keyGap = (3f * prefs.keySpacingScale / prefs.keyWidthScale).dp.coerceIn(1.dp, 6.dp)
+    val rowGap = ((if (isCompactHeight) 3f else 6f) * prefs.keySpacingScale).dp.coerceIn(2.dp, 8.dp)
+    val isSymbolLayout = layoutMode == KeyboardLayoutMode.SYMBOLS
+    val isExpandedSymbolLayout = isSymbolLayout && showMoreSymbols
+    val rowCount = when {
+        isExpandedSymbolLayout -> 3
+        isSymbolLayout -> 4
+        layoutMode == KeyboardLayoutMode.QWERTY && prefs.showNumberRow -> 5
+        else -> 4
+    }
     val desiredBaseKeyHeight = (50f * prefs.keyHeightScale).dp
     val budgetPerRow = if (maxKeyboardHeight != null) {
-        val chrome = (trayVertPad * 2) + toolbarHeight + candidateHeight + 3.dp + (rowGap * (rowCount - 1))
+        val symbolCategoryHeight = if (isExpandedSymbolLayout) 28.dp else 0.dp
+        val chrome = (trayVertPad * 2) + toolbarHeight + candidateHeight + symbolCategoryHeight + 3.dp + (rowGap * rowCount)
         ((maxKeyboardHeight - chrome) / rowCount).coerceAtLeast(32.dp)
     } else {
         desiredBaseKeyHeight + 3.dp
@@ -157,7 +172,7 @@ fun TactileComposeKeyboard(
             .padding(horizontal = 1.dp, vertical = trayVertPad),
     ) {
         val candidateScrollState = rememberScrollState()
-        var showMoreSymbols by remember { mutableStateOf(false) }
+        var showAllCandidates by remember { mutableStateOf(false) }
         LaunchedEffect(layoutMode) {
             if (layoutMode != KeyboardLayoutMode.SYMBOLS) {
                 showMoreSymbols = false
@@ -165,6 +180,38 @@ fun TactileComposeKeyboard(
         }
         LaunchedEffect(composingBuffer) {
             candidateScrollState.scrollTo(0)
+        }
+        if (showAllCandidates) {
+            AlertDialog(
+                onDismissRequest = { showAllCandidates = false },
+                title = { Text("选择候选字") },
+                text = {
+                    Column(
+                        modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        candidates.forEach { item ->
+                            Text(
+                                text = if (item.isAutoFixed && !item.fixHint.isNullOrBlank()) item.text + "·改" else item.text,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        showAllCandidates = false
+                                        tapHaptic()
+                                        onCandidateClick(item)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag("candidate_more_item"),
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showAllCandidates = false }) { Text("关闭") }
+                },
+            )
         }
 
         // Row 1: Pinyin composing readout OR quick utility strip (clipboard / paste / copy / cursor arrows)
@@ -217,6 +264,10 @@ fun TactileComposeKeyboard(
                         tapHaptic()
                         onOpenEditCursor()
                     },
+                    onAiCorrection = {
+                        tapHaptic()
+                        onAiCorrection()
+                    },
                 )
             }
         }
@@ -260,7 +311,18 @@ fun TactileComposeKeyboard(
                     }
                 }
             }
-            // The full-size bottom-left key handles pinyin segmentation; no tiny duplicate chip here.
+            if (composingBuffer.isNotEmpty() && candidates.size > 3) {
+                Text(
+                    text = "更多",
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showAllCandidates = true }
+                        .padding(horizontal = 9.dp, vertical = 8.dp)
+                        .testTag("candidate_more"),
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(3.dp))
@@ -364,6 +426,8 @@ fun TactileComposeKeyboard(
                 rowGap = rowGap,
                 allowCompactFloor = allowCompactFloor,
                 showPopup = prefs.keyPopup,
+                keyWidthScale = prefs.keyWidthScale,
+                keyGap = keyGap,
                 onKeyPress = {
                     tapHaptic()
                     onKeyPress(it)
@@ -400,6 +464,7 @@ fun TactileComposeKeyboard(
                     rowGap = rowGap,
                     allowCompactFloor = allowCompactFloor,
                     prefs = prefs,
+                    keyGap = keyGap,
                     onKeyPress = {
                         tapHaptic()
                         onKeyPress(it)
@@ -420,6 +485,8 @@ fun TactileComposeKeyboard(
 
                 KeyboardLayoutMode.T9 -> T9KeysSection(
                     keyHeight = keyHeight + letterExtra,
+                    keyWidthScale = prefs.keyWidthScale,
+                    keyGap = keyGap,
                     onKeyPress = {
                         tapHaptic()
                         onKeyPress(it)
@@ -433,6 +500,8 @@ fun TactileComposeKeyboard(
                 KeyboardLayoutMode.SYMBOLS -> SymbolKeysSection(
                     keyHeight = keyHeight,
                     rowGap = rowGap,
+                    keyWidthScale = prefs.keyWidthScale,
+                    keyGap = keyGap,
                     allowCompactFloor = allowCompactFloor,
                     onKeyPress = {
                         tapHaptic()
@@ -455,7 +524,7 @@ fun TactileComposeKeyboard(
             // Bottom control row with wider, easier-to-hit buttons (no unused 9-key button)
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(keyGap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val bottomRowHeight = (keyHeight - 2.dp).coerceAtLeast(if (allowCompactFloor) 32.dp else 48.dp)
@@ -476,7 +545,7 @@ fun TactileComposeKeyboard(
                         }
                     },
                     modifier = Modifier
-                        .weight(1.22f)
+                        .weight(1.22f / prefs.keyWidthScale)
                         .testTag("key_symbols"),
                     contentDesc = stringResource(R.string.cd_switch_symbol),
                 )
@@ -494,7 +563,7 @@ fun TactileComposeKeyboard(
                             showMoreSymbols = false
                         },
                         modifier = Modifier
-                            .weight(1.12f)
+                            .weight(1.12f / prefs.keyWidthScale)
                             .testTag("key_back_to_numpad"),
                         contentDesc = "九宫格数字键盘",
                     )
@@ -527,7 +596,7 @@ fun TactileComposeKeyboard(
                         onSpace()
                     },
                     modifier = Modifier
-                        .weight(4.20f)
+                        .weight(4.20f * prefs.keyWidthScale)
                         .testTag("key_space"),
                     contentDesc = stringResource(R.string.cd_space),
                 )
@@ -550,7 +619,7 @@ fun TactileComposeKeyboard(
                         onKeyPress(periodChar)
                     },
                     modifier = Modifier
-                        .weight(1.0f)
+                        .weight(1.0f / prefs.keyWidthScale)
                         .testTag("key_comma"),
                 )
 
@@ -565,7 +634,7 @@ fun TactileComposeKeyboard(
                         onEnter()
                     },
                     modifier = Modifier
-                        .weight(1.46f)
+                        .weight(1.46f / prefs.keyWidthScale)
                         .testTag("key_enter"),
                     contentDesc = stringResource(R.string.cd_enter),
                 )
@@ -665,6 +734,7 @@ private fun QwertyKeysSection(
     rowGap: Dp,
     allowCompactFloor: Boolean,
     prefs: TypingPreferences,
+    keyGap: Dp,
     onKeyPress: (String) -> Unit,
     onToggleShift: () -> Unit,
     onBackspace: () -> Unit,
@@ -689,7 +759,7 @@ private fun QwertyKeysSection(
             val rowHeight = if (isLetterRow) letterKeyHeight else keyHeight
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(keyGap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (rowIdx == rows.lastIndex) {
@@ -709,14 +779,14 @@ private fun QwertyKeysSection(
                             }
                         },
                         modifier = Modifier
-                            .weight(1.28f)
+                            .weight(1.28f / prefs.keyWidthScale)
                             .testTag(if (isChinese) "key_pinyin_split" else "key_shift"),
                         contentDesc = if (isChinese) "拼音分词" else stringResource(R.string.cd_shift),
                     )
                 }
 
                 if (keys.size == 9) {
-                    Spacer(modifier = Modifier.weight(0.35f))
+                    Spacer(modifier = Modifier.weight(0.35f / prefs.keyWidthScale))
                 }
 
                 keys.forEach { key ->
@@ -735,13 +805,13 @@ private fun QwertyKeysSection(
                         onClick = { onKeyPress(display) },
                         onSwipeUp = swipeSym?.let { sym -> { onKeyPress(sym) } },
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(prefs.keyWidthScale)
                             .testTag("key_$key"),
                     )
                 }
 
                 if (keys.size == 9) {
-                    Spacer(modifier = Modifier.weight(0.35f))
+                    Spacer(modifier = Modifier.weight(0.35f / prefs.keyWidthScale))
                 }
 
                 if (rowIdx == rows.lastIndex) {
@@ -755,7 +825,7 @@ private fun QwertyKeysSection(
                         onClick = onBackspace,
                         onSwipeUp = onClearDraft,
                         modifier = Modifier
-                            .weight(1.28f)
+                            .weight(1.28f / prefs.keyWidthScale)
                             .testTag("key_backspace"),
                         contentDesc = stringResource(R.string.cd_backspace) + "，上滑清空",
                     )
@@ -768,6 +838,8 @@ private fun QwertyKeysSection(
 @Composable
 private fun T9KeysSection(
     keyHeight: Dp,
+    keyWidthScale: Float,
+    keyGap: Dp,
     onKeyPress: (String) -> Unit,
     onBackspace: () -> Unit,
 ) {
@@ -777,11 +849,11 @@ private fun T9KeysSection(
         listOf("7" to "PQRS", "8" to "TUV", "9" to "WXYZ"),
     )
 
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(keyGap)) {
         t9Grid.forEachIndexed { rowIdx, row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(keyGap),
             ) {
                 row.forEach { (digit, letters) ->
                     MechanicalKey(
@@ -792,7 +864,7 @@ private fun T9KeysSection(
                             if (digit == "1") onKeyPress("。") else onKeyPress(digit)
                         },
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(keyWidthScale)
                             .testTag("key_t9_$digit"),
                     )
                 }
@@ -805,7 +877,7 @@ private fun T9KeysSection(
                         repeatOnHold = true,
                         onClick = onBackspace,
                         modifier = Modifier
-                            .weight(0.75f)
+                            .weight(0.75f / keyWidthScale)
                             .testTag("key_t9_backspace"),
                         contentDesc = stringResource(R.string.cd_backspace),
                     )
@@ -816,7 +888,7 @@ private fun T9KeysSection(
                         height = keyHeight,
                         isFunction = true,
                         onClick = { onKeyPress(quickPunct) },
-                        modifier = Modifier.weight(0.75f),
+                        modifier = Modifier.weight(0.75f / keyWidthScale),
                     )
                 }
             }
@@ -828,6 +900,8 @@ private fun T9KeysSection(
 private fun NumpadNineGridSection(
     keyHeight: Dp,
     rowGap: Dp,
+    keyWidthScale: Float,
+    keyGap: Dp,
     allowCompactFloor: Boolean,
     showPopup: Boolean,
     onKeyPress: (String) -> Unit,
@@ -852,7 +926,7 @@ private fun NumpadNineGridSection(
         digitRows.forEach { (leftOp, digits, rightKey) ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(keyGap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MechanicalKey(
@@ -862,7 +936,7 @@ private fun NumpadNineGridSection(
                     isFunction = true,
                     textSizeSp = 22f,
                     onClick = { onKeyPress(leftOp) },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f / keyWidthScale),
                 )
                 digits.forEach { digit ->
                     MechanicalKey(
@@ -873,7 +947,7 @@ private fun NumpadNineGridSection(
                         showPopup = showPopup,
                         onClick = { onKeyPress(digit) },
                         modifier = Modifier
-                            .weight(1.45f)
+                            .weight(1.45f * keyWidthScale)
                             .testTag("key_num_$digit"),
                     )
                 }
@@ -887,7 +961,7 @@ private fun NumpadNineGridSection(
                         repeatOnHold = true,
                         onClick = onBackspace,
                         modifier = Modifier
-                            .weight(1.05f)
+                            .weight(1.05f / keyWidthScale)
                             .testTag("key_num_backspace"),
                         contentDesc = stringResource(R.string.cd_backspace),
                     )
@@ -899,7 +973,7 @@ private fun NumpadNineGridSection(
                         isFunction = true,
                         onClick = onSpace,
                         modifier = Modifier
-                            .weight(1.05f)
+                            .weight(1.05f / keyWidthScale)
                             .testTag("key_num_space"),
                         contentDesc = stringResource(R.string.cd_space),
                     )
@@ -910,7 +984,7 @@ private fun NumpadNineGridSection(
                         isFunction = true,
                         textSizeSp = 22f,
                         onClick = { onKeyPress(rightKey) },
-                        modifier = Modifier.weight(1.05f),
+                        modifier = Modifier.weight(1.05f / keyWidthScale),
                     )
                 }
             }
@@ -918,7 +992,7 @@ private fun NumpadNineGridSection(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(keyGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             MechanicalKey(
@@ -929,7 +1003,7 @@ private fun NumpadNineGridSection(
                 textSizeSp = 15.5f,
                 onClick = onBackToLetters,
                 modifier = Modifier
-                    .weight(1f)
+                    .weight(1f / keyWidthScale)
                     .testTag("key_symbols"),
                 contentDesc = stringResource(R.string.cd_switch_symbol),
             )
@@ -942,7 +1016,7 @@ private fun NumpadNineGridSection(
                 labelColor = MaterialTheme.colorScheme.primary,
                 onClick = onOpenMoreSymbols,
                 modifier = Modifier
-                    .weight(1.45f)
+                    .weight(1.45f * keyWidthScale)
                     .testTag("key_more_symbols"),
                 contentDesc = "更多标点符号",
             )
@@ -954,7 +1028,7 @@ private fun NumpadNineGridSection(
                 showPopup = showPopup,
                 onClick = { onKeyPress("0") },
                 modifier = Modifier
-                    .weight(1.45f)
+                    .weight(1.45f * keyWidthScale)
                     .testTag("key_num_0"),
             )
             MechanicalKey(
@@ -965,7 +1039,7 @@ private fun NumpadNineGridSection(
                 textSizeSp = 26f,
                 onClick = { onKeyPress(".") },
                 modifier = Modifier
-                    .weight(1.45f)
+                    .weight(1.45f * keyWidthScale)
                     .testTag("key_num_dot"),
             )
             MechanicalKey(
@@ -976,7 +1050,7 @@ private fun NumpadNineGridSection(
                 isAccent = true,
                 onClick = onEnter,
                 modifier = Modifier
-                    .weight(1.05f)
+                    .weight(1.05f / keyWidthScale)
                     .testTag("key_num_enter"),
                 contentDesc = stringResource(R.string.cd_enter),
             )
@@ -988,21 +1062,47 @@ private fun NumpadNineGridSection(
 private fun SymbolKeysSection(
     keyHeight: Dp,
     rowGap: Dp,
+    keyWidthScale: Float,
+    keyGap: Dp,
     allowCompactFloor: Boolean,
     onKeyPress: (String) -> Unit,
     onBackspace: () -> Unit,
 ) {
-    val rows = listOf(
-        listOf("，", "。", "！", "？", "：", "；", "、", "“”", "‘’", "@"),
-        listOf("（）", "【】", "♡", "-", "_", "/", "+", "=", "*", "%"),
-        listOf("~", "￥", "$", "&", "^", "[]", "{}", "……", "——"),
+    val categories = listOf(
+        "常用" to listOf("，", "。", "！", "？", "：", "；", "、", "…", "—", "·", "“”", "‘’", "（）", "【】", "《》", "「」", "『』", "～", "＠", "＃"),
+        "数学" to listOf("+", "−", "×", "÷", "=", "≠", "≈", "<", ">", "≤", "≥", "±", "%", "‰", "√", "∞", "π", "^", "∑", "∫"),
+        "括号" to listOf("(", ")", "[", "]", "{", "}", "<", ">", "（）", "【】", "《》", "「」", "『』", "〔〕", "〖〗", "〈〉", "﹝﹞", "⟨⟩", "⟦⟧", "⦅⦆"),
+        "货币" to listOf("¥", "$", "€", "£", "₽", "₩", "₹", "¢", "₫", "₱", "฿", "₴", "₦", "₡", "₲", "₵", "₸", "₪", "₭", "₮"),
+        "特殊" to listOf("@", "#", "&", "*", "_", "-", "/", "\\", "|", "~", "•", "★", "☆", "♡", "♥", "→", "←", "↑", "↓", "✓"),
     )
+    var selectedCategory by remember { mutableStateOf(0) }
+    val symbols = categories[selectedCategory].second
 
     Column(verticalArrangement = Arrangement.spacedBy(rowGap)) {
-        rows.forEachIndexed { rowIdx, keys ->
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(keyGap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            categories.forEachIndexed { index, category ->
+                Text(
+                    text = category.first,
+                    color = if (selectedCategory == index) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selectedCategory == index) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                        .clickable { selectedCategory = index }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .testTag("symbol_category_$index"),
+                )
+            }
+        }
+        symbols.chunked(10).forEachIndexed { rowIdx, keys ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(keyGap),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 keys.forEach { sym ->
                     MechanicalKey(
@@ -1011,10 +1111,10 @@ private fun SymbolKeysSection(
                         allowCompactFloor = allowCompactFloor,
                         textSizeSp = if (sym.length >= 2) 14.5f else 19f,
                         onClick = { onKeyPress(sym) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(keyWidthScale),
                     )
                 }
-                if (rowIdx == rows.lastIndex) {
+                if (rowIdx == 1) {
                     MechanicalKey(
                         label = "",
                         icon = Icons.AutoMirrored.Filled.Backspace,
@@ -1023,7 +1123,7 @@ private fun SymbolKeysSection(
                         isFunction = true,
                         repeatOnHold = true,
                         onClick = onBackspace,
-                        modifier = Modifier.weight(1.35f),
+                        modifier = Modifier.weight(1.15f / keyWidthScale),
                         contentDesc = stringResource(R.string.cd_backspace),
                     )
                 }

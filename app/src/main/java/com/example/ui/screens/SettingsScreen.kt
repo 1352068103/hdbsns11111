@@ -556,7 +556,7 @@ fun SettingsScreen(
         }
 
         // Tactile feel
-        SettingsSectionCard(title = "按键手感与高度", icon = Icons.Filled.TouchApp) {
+        SettingsSectionCard(title = "按键手感与大小", icon = Icons.Filled.TouchApp) {
             val scalePct = (prefs.keyHeightScale * 100).roundToInt()
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -583,21 +583,67 @@ fun SettingsScreen(
                 valueRange = 0.85f..1.30f,
                 modifier = Modifier.testTag("key_height_slider"),
             )
+            Text(
+                text = "按键宽度",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("窄一些", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = "${(prefs.keyWidthScale * 100).roundToInt()}% · 字母键横向加宽",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text("更宽", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Slider(
+                value = prefs.keyWidthScale,
+                onValueChange = { value -> onUpdatePrefs { it.copy(keyWidthScale = value) } },
+                valueRange = 0.90f..1.30f,
+                modifier = Modifier.testTag("key_width_slider"),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("按键间距", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "${(prefs.keySpacingScale * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Slider(
+                value = prefs.keySpacingScale,
+                onValueChange = { value -> onUpdatePrefs { it.copy(keySpacingScale = value) } },
+                valueRange = 0.60f..1.60f,
+                modifier = Modifier.testTag("key_spacing_slider"),
+            )
             val presets = listOf(
-                1.00f to "标准",
-                1.12f to "大键",
-                1.25f to "超大",
+                Triple(1.00f, 1.12f, "标准"),
+                Triple(1.00f, 1.20f, "加宽"),
+                Triple(1.05f, 1.28f, "超宽"),
             )
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                presets.forEachIndexed { index, (scale, label) ->
-                    val selected = kotlin.math.abs(prefs.keyHeightScale - scale) < 0.04f
+                presets.forEachIndexed { index, (heightScale, widthScale, label) ->
+                    val selected = kotlin.math.abs(prefs.keyHeightScale - heightScale) < 0.03f &&
+                        kotlin.math.abs(prefs.keyWidthScale - widthScale) < 0.03f
                     SegmentedButton(
                         selected = selected,
-                        onClick = { onUpdatePrefs { it.copy(keyHeightScale = scale) } },
+                        onClick = {
+                            onUpdatePrefs {
+                                it.copy(keyHeightScale = heightScale, keyWidthScale = widthScale)
+                            }
+                        },
                         shape = SegmentedButtonDefaults.itemShape(index = index, count = presets.size),
-                        modifier = Modifier.testTag("key_size_preset_${(scale * 100).roundToInt()}"),
+                        modifier = Modifier.testTag("key_size_preset_${(widthScale * 100).roundToInt()}"),
                     ) {
-                        Text("$label ${(scale * 100).roundToInt()}%", maxLines = 1)
+                        Text(label, maxLines = 1)
                     }
                 }
             }

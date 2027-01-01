@@ -296,6 +296,16 @@ class SmartTypingEngineTest {
         val parsed = com.example.engine.RimeDictParser.parse(sampleRimeAndTxt, sourceTag = "测试词库")
         assertEquals(4, parsed.size)
         val index = com.example.engine.ImportedLexiconIndex.fromEntries(parsed)
+        assertEquals("你好世界", index.findPinyinPrefix("nihao").first().word)
+        assertTrue(index.findPinyinPrefix("nihaoshijie").isEmpty())
+        val rankedPrefixIndex = com.example.engine.ImportedLexiconIndex.fromEntries(
+            listOf(
+                com.example.engine.ImportedLexEntry("低权重词", "nihaodi", "nhd", "64423", 10),
+                com.example.engine.ImportedLexEntry("高权重词", "nihaogao", "nhg", "64426", 900),
+            ),
+        )
+        assertEquals("高权重词", rankedPrefixIndex.findPinyinPrefix("nihao").first().word)
+        assertEquals(1, rankedPrefixIndex.findPinyinPrefix("nihao", limit = 1).size)
 
         // Full pinyin lookup
         val fullPy = SmartTypingEngine.getChineseCandidates(
@@ -305,6 +315,30 @@ class SmartTypingEngineTest {
             importedLexicon = index,
         )
         assertEquals("你好世界", fullPy.first().text)
+
+        // Imported multi-syllable phrases remain discoverable before the full Pinyin is typed.
+        val importedPrefix = SmartTypingEngine.getChineseCandidates(
+            rawBuffer = "nihao",
+            customShortcuts = emptyMap(),
+            prefs = prefs,
+            importedLexicon = index,
+        )
+        assertTrue(
+            "Expected imported phrase completion for the Pinyin prefix 'nihao'",
+            importedPrefix.any { it.text == "你好世界" && it.matchedInput == "nihaoshijie" },
+        )
+
+        // A longer unfinished prefix should use the same index rather than a full scan.
+        val longerPrefix = SmartTypingEngine.getChineseCandidates(
+            rawBuffer = "nihaos",
+            customShortcuts = emptyMap(),
+            prefs = prefs,
+            importedLexicon = index,
+        )
+        assertTrue(
+            "Expected imported phrase completion for the longer prefix 'nihaos'",
+            longerPrefix.any { it.text == "你好世界" && it.matchedInput == "nihaoshijie" },
+        )
 
         // Shorthand initials lookup ("打首字母秒出") without bogus typo noise
         val nhsj = SmartTypingEngine.getChineseCandidates(
@@ -477,7 +511,25 @@ class SmartTypingEngineTest {
         val x = SmartTypingEngine.getChineseCandidates("x", emptyMap(), prefs)
         assertTrue("x should include more than the ten starter characters", x.count { it.text.length == 1 && it.text[0] in '\u4e00'..'\u9fff' } > 10)
         assertTrue("x should include characters discovered from the full Pinyin lexicon", x.any { it.text == "许" })
-        assertTrue("x should include the expanded candidate list", x.size > 10)
+        assertTrue("x should expose a broad candidate list instead of stopping at the default top-K", x.size > 36)
+    }
+
+    @Test
+    fun segmentedInitialsKeepChineseCandidatesWhenFinalChunkIsIncomplete() {
+        val candidates = SmartTypingEngine.getChineseCandidates("x'c'mmm", emptyMap(), prefs)
+        assertTrue("The first initial should expose selectable Chinese characters", candidates.any {
+            it.text.any { ch -> ch in '\u4e00'..'\u9fff' } && it.consumedLength == 1
+        })
+        assertTrue("The first initial should include full-lexicon characters such as 许", candidates.any {
+            it.text == "许" && it.consumedLength == 1
+        })
+        assertTrue("The second initial should remain visible beside the first segment", candidates.any {
+            it.text.any { ch -> ch in '\u4e00'..'\u9fff' } && it.consumedLength == 3
+        })
+        val remaining = SmartTypingEngine.getChineseCandidates("c'mmm", emptyMap(), prefs)
+        assertTrue("The next initial should remain selectable after committing the first segment", remaining.any {
+            it.text.any { ch -> ch in '\u4e00'..'\u9fff' } && it.consumedLength == 1
+        })
     }
 
     @Test
@@ -494,5 +546,86 @@ class SmartTypingEngineTest {
             )
         }
     }
+    @Test
+    fun expandedPolyphonicPhraseReadingsCoverCommonWords() {
+        val readings = mapOf(
+            "重庆市" to "chongqingshi",
+            "重新开始" to "chongxinkaishi",
+            "银行家" to "yinhangjia",
+            "行业" to "hangye",
+            "旅行" to "lvxing",
+            "成长" to "chengzhang",
+            "校长" to "xiaozhang",
+            "乐器" to "yueqi",
+            "快乐" to "kuaile",
+            "薄荷" to "bohe",
+            "处理" to "chuli",
+            "给予" to "jiyu",
+            "给力" to "geili",
+            "还钱" to "huanqian",
+            "还是" to "haishi",
+            "参差" to "cenci",
+            "人参" to "renshen",
+            "便宜" to "pianyi",
+            "方便" to "fangbian",
+            "数字" to "shuzi",
+            "着急" to "zhaoji",
+            "着重" to "zhuozhong",
+            "朝阳" to "chaoyang",
+            "朝气" to "zhaoqi",
+            "厦门" to "xiamen",
+            "强迫" to "qiangpo",
+            "倔强" to "juejiang",
+            "出差" to "chuchai",
+            "差使" to "chaishi",
+            "落枕" to "laozhen",
+            "藏起来" to "cangqilai",
+        )
+        readings.forEach { (word, expected) ->
+            assertEquals("Incorrect phrase reading for $word", expected, com.example.engine.RimeDictParser.inferPinyinForChinese(word))
+        }
+    }
+
+    @Test
+    fun plainWordListImportIncludesUnambiguousSingleCharacters() {
+        val parsed = com.example.engine.RimeDictParser.parse(
+            listOf("我", "你", "好", "重").joinToString("\n"),
+            sourceTag = "test",
+        )
+        val byWord = parsed.associateBy { it.word }
+        assertEquals("wo", byWord["我"]?.pinyin)
+        assertEquals("ni", byWord["你"]?.pinyin)
+        assertEquals("hao", byWord["好"]?.pinyin)
+        assertFalse("Ambiguous single character must not be guessed", "重" in byWord)
+    }
+
+    @Test
+    fun plainWordListImportBuildsInitialsFromResolvedPhrasePinyin() {
+        val rawWords = listOf("重庆", "银行", "旅行", "厦门").joinToString("\n")
+        val parsed = com.example.engine.RimeDictParser.parse(rawWords, sourceTag = "test")
+        val byWord = parsed.associateBy { it.word }
+        assertEquals("chongqing", byWord["重庆"]?.pinyin)
+        assertEquals("cq", byWord["重庆"]?.initials)
+        assertEquals("yinhang", byWord["银行"]?.pinyin)
+        assertEquals("yh", byWord["银行"]?.initials)
+        assertEquals("lvxing", byWord["旅行"]?.pinyin)
+        assertEquals("lx", byWord["旅行"]?.initials)
+        assertEquals("xiamen", byWord["厦门"]?.pinyin)
+        assertEquals("xm", byWord["厦门"]?.initials)
+        assertFalse(parsed.any { it.word == "重" })
+    }
+
+    @Test
+    fun plainWordListImportDoesNotGuessPolyphonicReadings() {
+        assertEquals("chongqing", com.example.engine.RimeDictParser.inferPinyinForChinese("重庆"))
+        assertEquals("yinhang", com.example.engine.RimeDictParser.inferPinyinForChinese("银行"))
+        assertEquals("zhuanshenlikai", com.example.engine.RimeDictParser.inferPinyinForChinese("转身离开"))
+
+        // Without a phrase-level reading, an ambiguous character must not be assigned
+        // whichever pronunciation happened to appear first in the syllable table.
+        assertEquals("", com.example.engine.RimeDictParser.inferPinyinForChinese("重"))
+        assertEquals("", com.example.engine.RimeDictParser.inferPinyinForChinese("行"))
+    }
+
 }
 

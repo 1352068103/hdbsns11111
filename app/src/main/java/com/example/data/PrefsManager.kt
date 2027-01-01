@@ -141,6 +141,8 @@ class PrefsManager(context: Context) {
         keyPopup = prefs.getBoolean(KEY_KEY_POPUP, true),
         showNumberRow = prefs.getBoolean(KEY_NUMBER_ROW, false),
         keyHeightScale = prefs.getFloat(KEY_HEIGHT_SCALE, 1.0f).coerceIn(0.85f, 1.30f),
+        keyWidthScale = prefs.getFloat(KEY_WIDTH_SCALE, 1.12f).coerceIn(0.90f, 1.30f),
+        keySpacingScale = prefs.getFloat(KEY_SPACING_SCALE, 1.0f).coerceIn(0.60f, 1.60f),
     )
 
     fun updateTypingPrefs(transform: (TypingPreferences) -> TypingPreferences) {
@@ -153,6 +155,8 @@ class PrefsManager(context: Context) {
             .putBoolean(KEY_KEY_POPUP, next.keyPopup)
             .putBoolean(KEY_NUMBER_ROW, next.showNumberRow)
             .putFloat(KEY_HEIGHT_SCALE, next.keyHeightScale)
+            .putFloat(KEY_WIDTH_SCALE, next.keyWidthScale.coerceIn(0.90f, 1.30f))
+            .putFloat(KEY_SPACING_SCALE, next.keySpacingScale.coerceIn(0.60f, 1.60f))
             .apply()
         _typingPrefs.value = next
     }
@@ -176,6 +180,8 @@ class PrefsManager(context: Context) {
         private const val KEY_KEY_POPUP = "key_popup"
         private const val KEY_NUMBER_ROW = "show_number_row"
         private const val KEY_HEIGHT_SCALE = "key_height_scale"
+        private const val KEY_WIDTH_SCALE = "key_width_scale"
+        private const val KEY_SPACING_SCALE = "key_spacing_scale"
         private const val KEY_PREFER_T9 = "prefer_t9"
     }
 }

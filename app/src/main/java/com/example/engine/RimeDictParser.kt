@@ -26,6 +26,25 @@ data class ImportedLexiconIndex(
 ) {
     val size: Int get() = entries.size
 
+    /**
+     * Resolve incomplete Pinyin through the existing exact index. This scans distinct
+     * Pinyin keys, not all dictionary entries, and avoids duplicating every entry into
+     * up to eleven additional prefix buckets (which can exhaust memory on large packs).
+     */
+    fun findPinyinPrefix(prefix: String, limit: Int = 8): List<ImportedLexEntry> {
+        if (prefix.length < 2 || limit <= 0) return emptyList()
+        return byPinyin.asSequence()
+            .filter { (pinyin, _) -> pinyin.startsWith(prefix) && pinyin.length > prefix.length }
+            .flatMap { it.value.asSequence() }
+            .sortedWith(
+                compareByDescending<ImportedLexEntry> { it.weight }
+                    .thenBy { it.pinyin }
+                    .thenBy { it.word },
+            )
+            .take(limit)
+            .toList()
+    }
+
     companion object {
         val EMPTY = ImportedLexiconIndex()
 
@@ -67,16 +86,198 @@ data class ImportedLexiconIndex(
  */
 object RimeDictParser {
 
-    private val charToPrimaryPinyin: Map<Char, String> by lazy {
-        val map = HashMap<Char, String>(4096)
+    // Keep every observed pronunciation. Picking the first syllable silently creates
+    // wrong dictionary entries for polyphonic characters (重、行、长、乐、转...).
+    private val charToPinyinCandidates: Map<Char, Set<String>> by lazy {
+        val map = HashMap<Char, MutableSet<String>>(4096)
         for ((syllable, chars) in FullPinyinSyllables.map) {
-            for (c in chars) {
-                val ch = c.firstOrNull() ?: continue
-                map.putIfAbsent(ch, syllable)
+            for (word in chars) {
+                val ch = word.firstOrNull() ?: continue
+                map.getOrPut(ch) { linkedSetOf() }.add(syllable)
             }
         }
-        map
+        map.mapValues { (_, values) -> values.toSet() }
     }
+
+    // Phrase-level readings override character ambiguity. Unknown polyphonic phrases
+    // are not guessed during plain word-list import.
+    private val knownPhrasePinyin = mapOf(
+        "重庆" to "chongqing",
+        "银行" to "yinhang",
+        "行为" to "xingwei",
+        "音乐" to "yinyue",
+        "长大" to "zhangda",
+        "长度" to "changdu",
+        "重复" to "chongfu",
+        "重要" to "zhongyao",
+        "重新" to "chongxin",
+        "角色" to "juese",
+        "转身离开" to "zhuanshenlikai",
+        "重庆市" to "chongqingshi",
+        "重新开始" to "chongxinkaishi",
+        "重量" to "zhongliang",
+        "重心" to "zhongxin",
+        "重点" to "zhongdian",
+        "重视" to "zhongshi",
+        "重力" to "zhongli",
+        "重伤" to "zhongshang",
+        "重生" to "chongsheng",
+        "重复使用" to "chongfushiyong",
+        "重播" to "chongbo",
+        "重装" to "chongzhuang",
+        "银行家" to "yinhangjia",
+        "行业" to "hangye",
+        "行走" to "xingzou",
+        "行动" to "xingdong",
+        "行人" to "xingren",
+        "行李" to "xingli",
+        "旅行" to "lvxing",
+        "举行" to "juxing",
+        "行为艺术" to "xingweiyishu",
+        "长短" to "changduan",
+        "长处" to "changchu",
+        "长远" to "changyuan",
+        "长江" to "changjiang",
+        "长度单位" to "changdudanwei",
+        "长袖" to "changxiu",
+        "长发" to "changfa",
+        "长相" to "zhangxiang",
+        "长辈" to "zhangbei",
+        "成长" to "chengzhang",
+        "校长" to "xiaozhang",
+        "队长" to "duizhang",
+        "家长" to "jiazhang",
+        "长官" to "zhangguan",
+        "快乐" to "kuaile",
+        "乐趣" to "lequ",
+        "乐观" to "leguan",
+        "乐意" to "leyi",
+        "音乐会" to "yinyuehui",
+        "乐器" to "yueqi",
+        "乐队" to "yuedui",
+        "乐曲" to "yuequ",
+        "乐章" to "yuezhang",
+        "好学" to "haoxue",
+        "学习" to "xuexi",
+        "好好学习" to "haohaoxuexi",
+        "爱好" to "aihao",
+        "好奇" to "haoqi",
+        "好客" to "haoke",
+        "好吃" to "haochi",
+        "好看" to "haokan",
+        "好人" to "haoren",
+        "好坏" to "haohuai",
+        "好处" to "haochu",
+        "好事" to "haoshi",
+        "好胜" to "haosheng",
+        "好强" to "haoqiang",
+        "薄荷" to "bohe",
+        "薄弱" to "boruo",
+        "单薄" to "danbo",
+        "薄饼" to "baobing",
+        "处理" to "chuli",
+        "处于" to "chuyu",
+        "到处" to "daochu",
+        "处长" to "chuzhang",
+        "处分" to "chufen",
+        "处罚" to "chufa",
+        "处方" to "chufang",
+        "给予" to "jiyu",
+        "给力" to "geili",
+        "送给" to "songgei",
+        "还钱" to "huanqian",
+        "还是" to "haishi",
+        "还好" to "haihao",
+        "还给" to "huangei",
+        "还书" to "huanshu",
+        "还原" to "huanyuan",
+        "参加" to "canjia",
+        "参差" to "cenci",
+        "人参" to "renshen",
+        "参谋" to "canmou",
+        "参照" to "canzhao",
+        "参观" to "canguan",
+        "参赛" to "cansai",
+        "参选" to "canxuan",
+        "便宜" to "pianyi",
+        "方便" to "fangbian",
+        "便捷" to "bianjie",
+        "便利" to "bianli",
+        "便当" to "biandang",
+        "大夫" to "daifu",
+        "丈夫" to "zhangfu",
+        "夫人" to "furen",
+        "数学" to "shuxue",
+        "数数" to "shushu",
+        "数量" to "shuliang",
+        "数目" to "shumu",
+        "数码" to "shuma",
+        "数字" to "shuzi",
+        "数一数二" to "shuyishuer",
+        "看着" to "kanzhe",
+        "着急" to "zhaoji",
+        "着火" to "zhaohuo",
+        "着凉" to "zhaoliang",
+        "着重" to "zhuozhong",
+        "着手" to "zhuoshou",
+        "着陆" to "zhuolu",
+        "着迷" to "zhaomi",
+        "着装" to "zhuozhuang",
+        "朝阳" to "chaoyang",
+        "朝向" to "chaoxiang",
+        "朝代" to "chaodai",
+        "朝气" to "zhaoqi",
+        "朝鲜" to "chaoxian",
+        "朝霞" to "zhaoxia",
+        "厦门" to "xiamen",
+        "秘鲁" to "milu",
+        "秘密" to "mimi",
+        "秘密文件" to "mimiwenjian",
+        "强迫" to "qiangpo",
+        "勉强" to "mianqiang",
+        "强大" to "qiangda",
+        "倔强" to "juejiang",
+        "强词夺理" to "qiangciduoli",
+        "差别" to "chabie",
+        "差不多" to "chabuduo",
+        "差错" to "chacuo",
+        "出差" to "chuchai",
+        "差使" to "chaishi",
+        "差劲" to "chajin",
+        "差点" to "chadian",
+        "差异" to "chayi",
+        "差距" to "chaju",
+        "差额" to "chae",
+        "落下" to "luoxia",
+        "落后" to "luohou",
+        "落叶" to "luoye",
+        "落枕" to "laozhen",
+        "落下帷幕" to "luoxiaweimu",
+        "落款" to "luokuan",
+        "落水" to "luoshui",
+        "落成" to "luocheng",
+        "空闲" to "kongxian",
+        "空白" to "kongbai",
+        "天空" to "tiankong",
+        "空地" to "kongdi",
+        "空隙" to "kongxi",
+        "空间" to "kongjian",
+        "空缺" to "kongque",
+        "空闲时间" to "kongxianshijian",
+        "藏族" to "zangzu",
+        "收藏" to "shoucang",
+        "宝藏" to "baozang",
+        "隐藏" to "yincang",
+        "藏起来" to "cangqilai",
+        "躲藏" to "duocang",
+        "西藏" to "xicang",
+        "藏书" to "cangshu",
+        "还行" to "haixing",
+        "进行" to "jinxing",
+        "行不行" to "xingbuxing",
+        "银行账户" to "yinhangzhanghu",
+        "音乐作品" to "yinyuezuopin",
+    )
 
     fun parse(rawContent: String, sourceTag: String = "导入词库", maxEntries: Int = 60_000): List<ImportedLexEntry> {
         if (rawContent.isBlank()) return emptyList()
@@ -250,13 +451,8 @@ object RimeDictParser {
 
         // Format C: Single-column Chinese word list (auto-annotate Pinyin & initials from 415 syllables)
         val inferred = inferPinyinForChinese(first)
-        if (inferred.isNotEmpty() && first.length >= 2) {
-            val initials = buildString {
-                for (ch in first) {
-                    val syl = charToPrimaryPinyin[ch]
-                    if (syl != null) append(syl[0])
-                }
-            }
+        if (inferred.isNotEmpty() && first.all { it in '\u4e00'..'\u9fff' }) {
+            val initials = extractInitials(inferred)
             return ImportedLexEntry(
                 word = first,
                 pinyin = inferred,
@@ -270,21 +466,21 @@ object RimeDictParser {
     }
 
     fun inferPinyinForChinese(text: String): String {
+        if (text.isBlank()) return ""
+        knownPhrasePinyin[text]?.let { return it }
         val parts = ArrayList<String>(text.length)
         for (ch in text) {
-            val py = charToPrimaryPinyin[ch] ?: return ""
-            parts.add(py)
+            val pronunciations = charToPinyinCandidates[ch] ?: return ""
+            // A character-only dictionary cannot safely decide a polyphonic reading.
+            if (pronunciations.size != 1) return ""
+            parts.add(pronunciations.first())
         }
         return parts.joinToString("")
     }
 
     fun inferInitialsForChinese(text: String): String {
-        val sb = StringBuilder()
-        for (ch in text) {
-            val py = charToPrimaryPinyin[ch] ?: continue
-            sb.append(py[0])
-        }
-        return sb.toString()
+        val inferredPinyin = inferPinyinForChinese(text)
+        return if (inferredPinyin.isEmpty()) "" else extractInitials(inferredPinyin)
     }
 
     fun extractInitials(compactPinyin: String): String {
