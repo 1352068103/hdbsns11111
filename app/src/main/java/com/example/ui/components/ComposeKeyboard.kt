@@ -132,7 +132,8 @@ fun TactileComposeKeyboard(
     val toolbarHeight = if (isCompactHeight) 32.dp else 38.dp
     val candidateHeight = if (isCompactHeight) 34.dp else 46.dp
     val trayVertPad = if (isCompactHeight) 3.dp else 5.dp
-    val rowGap = if (isCompactHeight) 3.dp else 6.dp
+    val keyGap = (3f * prefs.keySpacingScale).dp.coerceIn(1.dp, 6.dp)
+    val rowGap = ((if (isCompactHeight) 3f else 6f) * prefs.keySpacingScale).dp.coerceIn(2.dp, 8.dp)
     val isSymbolLayout = layoutMode == KeyboardLayoutMode.SYMBOLS
     val isExpandedSymbolLayout = isSymbolLayout && showMoreSymbols
     val rowCount = when {
@@ -425,6 +426,8 @@ fun TactileComposeKeyboard(
                 rowGap = rowGap,
                 allowCompactFloor = allowCompactFloor,
                 showPopup = prefs.keyPopup,
+                keyWidthScale = prefs.keyWidthScale,
+                keyGap = keyGap,
                 onKeyPress = {
                     tapHaptic()
                     onKeyPress(it)
@@ -461,6 +464,7 @@ fun TactileComposeKeyboard(
                     rowGap = rowGap,
                     allowCompactFloor = allowCompactFloor,
                     prefs = prefs,
+                    keyGap = keyGap,
                     onKeyPress = {
                         tapHaptic()
                         onKeyPress(it)
@@ -481,6 +485,8 @@ fun TactileComposeKeyboard(
 
                 KeyboardLayoutMode.T9 -> T9KeysSection(
                     keyHeight = keyHeight + letterExtra,
+                    keyWidthScale = prefs.keyWidthScale,
+                    keyGap = keyGap,
                     onKeyPress = {
                         tapHaptic()
                         onKeyPress(it)
@@ -494,6 +500,8 @@ fun TactileComposeKeyboard(
                 KeyboardLayoutMode.SYMBOLS -> SymbolKeysSection(
                     keyHeight = keyHeight,
                     rowGap = rowGap,
+                    keyWidthScale = prefs.keyWidthScale,
+                    keyGap = keyGap,
                     allowCompactFloor = allowCompactFloor,
                     onKeyPress = {
                         tapHaptic()
@@ -726,6 +734,7 @@ private fun QwertyKeysSection(
     rowGap: Dp,
     allowCompactFloor: Boolean,
     prefs: TypingPreferences,
+    keyGap: Dp,
     onKeyPress: (String) -> Unit,
     onToggleShift: () -> Unit,
     onBackspace: () -> Unit,
@@ -750,7 +759,7 @@ private fun QwertyKeysSection(
             val rowHeight = if (isLetterRow) letterKeyHeight else keyHeight
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(keyGap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (rowIdx == rows.lastIndex) {
@@ -770,14 +779,14 @@ private fun QwertyKeysSection(
                             }
                         },
                         modifier = Modifier
-                            .weight(1.28f)
+                            .weight(1.28f / prefs.keyWidthScale)
                             .testTag(if (isChinese) "key_pinyin_split" else "key_shift"),
                         contentDesc = if (isChinese) "拼音分词" else stringResource(R.string.cd_shift),
                     )
                 }
 
                 if (keys.size == 9) {
-                    Spacer(modifier = Modifier.weight(0.35f))
+                    Spacer(modifier = Modifier.weight(0.35f / prefs.keyWidthScale))
                 }
 
                 keys.forEach { key ->
@@ -796,7 +805,7 @@ private fun QwertyKeysSection(
                         onClick = { onKeyPress(display) },
                         onSwipeUp = swipeSym?.let { sym -> { onKeyPress(sym) } },
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(prefs.keyWidthScale)
                             .testTag("key_$key"),
                     )
                 }
@@ -829,6 +838,8 @@ private fun QwertyKeysSection(
 @Composable
 private fun T9KeysSection(
     keyHeight: Dp,
+    keyWidthScale: Float,
+    keyGap: Dp,
     onKeyPress: (String) -> Unit,
     onBackspace: () -> Unit,
 ) {
@@ -838,7 +849,7 @@ private fun T9KeysSection(
         listOf("7" to "PQRS", "8" to "TUV", "9" to "WXYZ"),
     )
 
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(keyGap)) {
         t9Grid.forEachIndexed { rowIdx, row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -853,7 +864,7 @@ private fun T9KeysSection(
                             if (digit == "1") onKeyPress("。") else onKeyPress(digit)
                         },
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(keyWidthScale)
                             .testTag("key_t9_$digit"),
                     )
                 }
@@ -866,7 +877,7 @@ private fun T9KeysSection(
                         repeatOnHold = true,
                         onClick = onBackspace,
                         modifier = Modifier
-                            .weight(0.75f)
+                            .weight(0.75f / keyWidthScale)
                             .testTag("key_t9_backspace"),
                         contentDesc = stringResource(R.string.cd_backspace),
                     )
@@ -889,6 +900,8 @@ private fun T9KeysSection(
 private fun NumpadNineGridSection(
     keyHeight: Dp,
     rowGap: Dp,
+    keyWidthScale: Float,
+    keyGap: Dp,
     allowCompactFloor: Boolean,
     showPopup: Boolean,
     onKeyPress: (String) -> Unit,
@@ -913,7 +926,7 @@ private fun NumpadNineGridSection(
         digitRows.forEach { (leftOp, digits, rightKey) ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(keyGap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MechanicalKey(
@@ -923,7 +936,7 @@ private fun NumpadNineGridSection(
                     isFunction = true,
                     textSizeSp = 22f,
                     onClick = { onKeyPress(leftOp) },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f / keyWidthScale),
                 )
                 digits.forEach { digit ->
                     MechanicalKey(
@@ -934,7 +947,7 @@ private fun NumpadNineGridSection(
                         showPopup = showPopup,
                         onClick = { onKeyPress(digit) },
                         modifier = Modifier
-                            .weight(1.45f)
+                            .weight(1.45f * keyWidthScale)
                             .testTag("key_num_$digit"),
                     )
                 }
@@ -948,7 +961,7 @@ private fun NumpadNineGridSection(
                         repeatOnHold = true,
                         onClick = onBackspace,
                         modifier = Modifier
-                            .weight(1.05f)
+                            .weight(1.05f / keyWidthScale)
                             .testTag("key_num_backspace"),
                         contentDesc = stringResource(R.string.cd_backspace),
                     )
@@ -1049,6 +1062,8 @@ private fun NumpadNineGridSection(
 private fun SymbolKeysSection(
     keyHeight: Dp,
     rowGap: Dp,
+    keyWidthScale: Float,
+    keyGap: Dp,
     allowCompactFloor: Boolean,
     onKeyPress: (String) -> Unit,
     onBackspace: () -> Unit,
@@ -1086,7 +1101,7 @@ private fun SymbolKeysSection(
         symbols.chunked(10).forEachIndexed { rowIdx, keys ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(keyGap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 keys.forEach { sym ->
@@ -1096,7 +1111,7 @@ private fun SymbolKeysSection(
                         allowCompactFloor = allowCompactFloor,
                         textSizeSp = if (sym.length >= 2) 14.5f else 19f,
                         onClick = { onKeyPress(sym) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(keyWidthScale),
                     )
                 }
                 if (rowIdx == 1) {
@@ -1108,7 +1123,7 @@ private fun SymbolKeysSection(
                         isFunction = true,
                         repeatOnHold = true,
                         onClick = onBackspace,
-                        modifier = Modifier.weight(1.15f),
+                        modifier = Modifier.weight(1.15f / keyWidthScale),
                         contentDesc = stringResource(R.string.cd_backspace),
                     )
                 }
