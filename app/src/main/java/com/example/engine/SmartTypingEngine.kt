@@ -31,8 +31,8 @@ data class TypingPreferences(
 )
 
 /**
- * Core deterministic on-device engine shared by both the in-app Compose Typing Lab
- * and the real Android system InputMethodService.
+ * Core deterministic on-device engine used by the real Android system InputMethodService.
+ * The in-app Compose Typing Lab is a temporary test surface, not a second keyboard product.
  *
  * Uses top-K dynamic programming (Viterbi) Pinyin segmentation over ~415 standard Mandarin
  * syllables + multi-character phrases, with step-by-step partial prefix selection (`consumedLength`),
