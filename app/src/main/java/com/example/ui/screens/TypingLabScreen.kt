@@ -664,6 +664,7 @@ fun TypingLabScreen(
             onInsertEmoji = onInsertEmoji,
             onInsertKaomoji = onInsertKaomoji,
             onCheckEmojiUpdate = onCheckEmojiUpdate,
+            onClearDraft = onClearDraft,
             maxKeyboardHeight = maxKeyboardHeight,
         )
         }
