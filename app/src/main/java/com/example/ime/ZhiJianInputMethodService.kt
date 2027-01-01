@@ -733,7 +733,9 @@ class ZhiJianInputMethodService : InputMethodService() {
                 } else {
                     flushComposingRaw()
                     isSymbolMode = !isSymbolMode
-                    showMoreSymbols = false
+                    // Open the full categorized symbol picker directly from 123.
+                    // The secondary 123 control inside the picker still opens the numpad.
+                    showMoreSymbols = isSymbolMode
                 }
                 refreshKeyboardColorsAndKeys()
             },
