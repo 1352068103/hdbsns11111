@@ -481,6 +481,14 @@ class SmartTypingEngineTest {
     }
 
     @Test
+    fun segmentedInitialsKeepChineseCandidatesWhenFinalChunkIsIncomplete() {
+        val candidates = SmartTypingEngine.getChineseCandidates("x'c'mmm", emptyMap(), prefs)
+        assertTrue("Segmented initials should expose selectable Chinese characters", candidates.any {
+            it.text.any { ch -> ch in '\u4e00'..'\u9fff' } && it.consumedLength in setOf(1, 3)
+        })
+    }
+
+    @Test
     fun everySinglePinyinInitialProducesChineseCandidates() {
         for ((key, expectedWords) in com.example.engine.PinyinLexicon.singleInitialChars) {
             val candidates = SmartTypingEngine.getChineseCandidates(key.toString(), emptyMap(), prefs)
