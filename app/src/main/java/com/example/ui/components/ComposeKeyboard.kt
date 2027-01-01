@@ -132,7 +132,7 @@ fun TactileComposeKeyboard(
     val toolbarHeight = if (isCompactHeight) 32.dp else 38.dp
     val candidateHeight = if (isCompactHeight) 34.dp else 46.dp
     val trayVertPad = if (isCompactHeight) 3.dp else 5.dp
-    val keyGap = (3f * prefs.keySpacingScale).dp.coerceIn(1.dp, 6.dp)
+    val keyGap = (3f * prefs.keySpacingScale / prefs.keyWidthScale).dp.coerceIn(1.dp, 6.dp)
     val rowGap = ((if (isCompactHeight) 3f else 6f) * prefs.keySpacingScale).dp.coerceIn(2.dp, 8.dp)
     val isSymbolLayout = layoutMode == KeyboardLayoutMode.SYMBOLS
     val isExpandedSymbolLayout = isSymbolLayout && showMoreSymbols
@@ -811,7 +811,7 @@ private fun QwertyKeysSection(
                 }
 
                 if (keys.size == 9) {
-                    Spacer(modifier = Modifier.weight(0.35f))
+                    Spacer(modifier = Modifier.weight(0.35f / prefs.keyWidthScale))
                 }
 
                 if (rowIdx == rows.lastIndex) {
@@ -825,7 +825,7 @@ private fun QwertyKeysSection(
                         onClick = onBackspace,
                         onSwipeUp = onClearDraft,
                         modifier = Modifier
-                            .weight(1.28f)
+                            .weight(1.28f / prefs.keyWidthScale)
                             .testTag("key_backspace"),
                         contentDesc = stringResource(R.string.cd_backspace) + "，上滑清空",
                     )
@@ -853,7 +853,7 @@ private fun T9KeysSection(
         t9Grid.forEachIndexed { rowIdx, row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(keyGap),
             ) {
                 row.forEach { (digit, letters) ->
                     MechanicalKey(
@@ -888,7 +888,7 @@ private fun T9KeysSection(
                         height = keyHeight,
                         isFunction = true,
                         onClick = { onKeyPress(quickPunct) },
-                        modifier = Modifier.weight(0.75f),
+                        modifier = Modifier.weight(0.75f / keyWidthScale),
                     )
                 }
             }
@@ -973,7 +973,7 @@ private fun NumpadNineGridSection(
                         isFunction = true,
                         onClick = onSpace,
                         modifier = Modifier
-                            .weight(1.05f)
+                            .weight(1.05f / keyWidthScale)
                             .testTag("key_num_space"),
                         contentDesc = stringResource(R.string.cd_space),
                     )
@@ -984,7 +984,7 @@ private fun NumpadNineGridSection(
                         isFunction = true,
                         textSizeSp = 22f,
                         onClick = { onKeyPress(rightKey) },
-                        modifier = Modifier.weight(1.05f),
+                        modifier = Modifier.weight(1.05f / keyWidthScale),
                     )
                 }
             }
@@ -992,7 +992,7 @@ private fun NumpadNineGridSection(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(keyGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             MechanicalKey(
@@ -1003,7 +1003,7 @@ private fun NumpadNineGridSection(
                 textSizeSp = 15.5f,
                 onClick = onBackToLetters,
                 modifier = Modifier
-                    .weight(1f)
+                    .weight(1f / keyWidthScale)
                     .testTag("key_symbols"),
                 contentDesc = stringResource(R.string.cd_switch_symbol),
             )
@@ -1016,7 +1016,7 @@ private fun NumpadNineGridSection(
                 labelColor = MaterialTheme.colorScheme.primary,
                 onClick = onOpenMoreSymbols,
                 modifier = Modifier
-                    .weight(1.45f)
+                    .weight(1.45f * keyWidthScale)
                     .testTag("key_more_symbols"),
                 contentDesc = "更多标点符号",
             )
@@ -1028,7 +1028,7 @@ private fun NumpadNineGridSection(
                 showPopup = showPopup,
                 onClick = { onKeyPress("0") },
                 modifier = Modifier
-                    .weight(1.45f)
+                    .weight(1.45f * keyWidthScale)
                     .testTag("key_num_0"),
             )
             MechanicalKey(
@@ -1039,7 +1039,7 @@ private fun NumpadNineGridSection(
                 textSizeSp = 26f,
                 onClick = { onKeyPress(".") },
                 modifier = Modifier
-                    .weight(1.45f)
+                    .weight(1.45f * keyWidthScale)
                     .testTag("key_num_dot"),
             )
             MechanicalKey(
@@ -1050,7 +1050,7 @@ private fun NumpadNineGridSection(
                 isAccent = true,
                 onClick = onEnter,
                 modifier = Modifier
-                    .weight(1.05f)
+                    .weight(1.05f / keyWidthScale)
                     .testTag("key_num_enter"),
                 contentDesc = stringResource(R.string.cd_enter),
             )
@@ -1081,7 +1081,7 @@ private fun SymbolKeysSection(
     Column(verticalArrangement = Arrangement.spacedBy(rowGap)) {
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(keyGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             categories.forEachIndexed { index, category ->
