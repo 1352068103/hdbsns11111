@@ -558,13 +558,8 @@ class ZhiJianInputMethodService : InputMethodService() {
         val aiBg = if (dark) Color.parseColor("#4A2008") else Color.parseColor("#FFEDD5")
 
         rootLayout?.setBackgroundColor(trayBg)
-        splitChipView?.apply {
-            setTextColor(keyText)
-            background = GradientDrawable().apply {
-                setColor(funcBg)
-                cornerRadius = dp(6f).toFloat()
-            }
-        }
+        // Always hide the legacy split chip; the full-size keyboard key replaces it.
+        splitChipView?.visibility = View.GONE
         t9ChipView?.visibility = View.GONE
         aiChipView?.apply {
             visibility = if (isPasswordField) View.GONE else View.VISIBLE
@@ -1237,7 +1232,7 @@ class ZhiJianInputMethodService : InputMethodService() {
             }
 
             if (rowIdx == rows.lastIndex) {
-                val useSegmentationKey = isChineseMode && !isDirectLatinField && !isT9Mode
+                val useSegmentationKey = isChineseMode && !isT9Mode
                 rowView.addView(
                     makeKeyView(
                         label = if (useSegmentationKey) "分词" else if (isShiftOn) "⇧" else "↑",
