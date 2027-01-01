@@ -127,16 +127,23 @@ fun TactileComposeKeyboard(
 ) {
     val kb = LocalKeyboardColors.current
     val haptic = LocalHapticFeedback.current
+    var showMoreSymbols by remember { mutableStateOf(false) }
     val isCompactHeight = maxKeyboardHeight != null && maxKeyboardHeight < 300.dp
     val toolbarHeight = if (isCompactHeight) 32.dp else 38.dp
     val candidateHeight = if (isCompactHeight) 34.dp else 46.dp
     val trayVertPad = if (isCompactHeight) 3.dp else 5.dp
     val rowGap = if (isCompactHeight) 3.dp else 6.dp
     val isSymbolLayout = layoutMode == KeyboardLayoutMode.SYMBOLS
-    val rowCount = if (isSymbolLayout) 3 else if (layoutMode == KeyboardLayoutMode.QWERTY && prefs.showNumberRow) 5 else 4
+    val isExpandedSymbolLayout = isSymbolLayout && showMoreSymbols
+    val rowCount = when {
+        isExpandedSymbolLayout -> 3
+        isSymbolLayout -> 4
+        layoutMode == KeyboardLayoutMode.QWERTY && prefs.showNumberRow -> 5
+        else -> 4
+    }
     val desiredBaseKeyHeight = (50f * prefs.keyHeightScale).dp
     val budgetPerRow = if (maxKeyboardHeight != null) {
-        val symbolCategoryHeight = if (isSymbolLayout) 28.dp else 0.dp
+        val symbolCategoryHeight = if (isExpandedSymbolLayout) 28.dp else 0.dp
         val chrome = (trayVertPad * 2) + toolbarHeight + candidateHeight + symbolCategoryHeight + 3.dp + (rowGap * rowCount)
         ((maxKeyboardHeight - chrome) / rowCount).coerceAtLeast(32.dp)
     } else {
@@ -164,7 +171,6 @@ fun TactileComposeKeyboard(
             .padding(horizontal = 1.dp, vertical = trayVertPad),
     ) {
         val candidateScrollState = rememberScrollState()
-        var showMoreSymbols by remember { mutableStateOf(false) }
         var showAllCandidates by remember { mutableStateOf(false) }
         LaunchedEffect(layoutMode) {
             if (layoutMode != KeyboardLayoutMode.SYMBOLS) {
