@@ -305,6 +305,7 @@ class SmartTypingEngineTest {
             ),
         )
         assertEquals("高权重词", rankedPrefixIndex.findPinyinPrefix("nihao").first().word)
+        assertEquals(1, rankedPrefixIndex.findPinyinPrefix("nihao", limit = 1).size)
 
         // Full pinyin lookup
         val fullPy = SmartTypingEngine.getChineseCandidates(
