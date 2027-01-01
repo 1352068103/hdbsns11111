@@ -112,15 +112,6 @@ class ZhiJianInputMethodService : InputMethodService() {
 
 
 
-    private var repeatKeyCode: Int? = null
-    private val repeatKeyRunnable = object : Runnable {
-        override fun run() {
-            val code = repeatKeyCode ?: return
-            sendCursorKeyEvent(code)
-            mainHandler.postDelayed(this, REPEAT_ARROW_INTERVAL_MS)
-        }
-    }
-
     override fun onCreate() {
         super.onCreate()
         prefsManager = PrefsManager(this)
@@ -143,7 +134,6 @@ class ZhiJianInputMethodService : InputMethodService() {
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        stopRepeatArrow()
         reloadSettingsAndDict()
 
         composingBuffer.clear()
@@ -188,7 +178,6 @@ class ZhiJianInputMethodService : InputMethodService() {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
-        stopRepeatArrow()
         clearPendingAutoPhrase()
         if (composingBuffer.isNotEmpty()) {
             composingBuffer.clear()
@@ -199,7 +188,6 @@ class ZhiJianInputMethodService : InputMethodService() {
     }
 
     override fun onDestroy() {
-        stopRepeatArrow()
         aiJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
@@ -492,17 +480,6 @@ class ZhiJianInputMethodService : InputMethodService() {
 
 
 
-
-    private fun performHaptic(view: View) {
-        if (typingPrefs.hapticFeedback) {
-            val flag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                HapticFeedbackConstants.KEYBOARD_PRESS
-            } else {
-                HapticFeedbackConstants.KEYBOARD_TAP
-            }
-            view.performHapticFeedback(flag)
-        }
-    }
 
     private fun syncComposingToIc() {
         if (isDirectLatinField) return
@@ -978,17 +955,6 @@ class ZhiJianInputMethodService : InputMethodService() {
         ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, meta))
     }
 
-    private fun startRepeatArrow(keyCode: Int) {
-        stopRepeatArrow()
-        repeatKeyCode = keyCode
-        mainHandler.postDelayed(repeatKeyRunnable, REPEAT_ARROW_INITIAL_DELAY_MS)
-    }
-
-    private fun stopRepeatArrow() {
-        repeatKeyCode = null
-        mainHandler.removeCallbacks(repeatKeyRunnable)
-    }
-
     private fun performCopyAction() {
         if (isPasswordField) return
         val ic = currentInputConnection ?: return
@@ -1077,7 +1043,5 @@ class ZhiJianInputMethodService : InputMethodService() {
 
     companion object {
         private const val TAG = "ZhiJianIME"
-        private const val REPEAT_ARROW_INITIAL_DELAY_MS = 340L
-        private const val REPEAT_ARROW_INTERVAL_MS = 80L
     }
 }
