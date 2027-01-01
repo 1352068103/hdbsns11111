@@ -2,13 +2,11 @@ package com.example.ime
 
 import android.app.AlertDialog
 import android.inputmethodservice.InputMethodService
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
 import android.util.Log
 import android.util.TypedValue
-import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
