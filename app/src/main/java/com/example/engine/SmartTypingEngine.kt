@@ -202,7 +202,7 @@ object SmartTypingEngine {
                 if (!entry.pinyin.startsWith(initial)) continue
                 for (word in entry.words) {
                     val firstChar = word.firstOrNull() ?: continue
-                    if (firstChar !in '\\u4e00'..'\\u9fff') continue
+                    if (firstChar !in '\u4e00'..'\u9fff') continue
                     addCandidate(
                         CandidateItem(
                             text = firstChar.toString(),
