@@ -466,10 +466,17 @@ class SmartTypingEngineTest {
     }
 
     @Test
-    fun zeroInitialVowelsProduceChineseCandidatesOnSingleKeyInput() {
-        for ((key, expected) in listOf("a" to "啊", "e" to "额", "o" to "哦")) {
-            val candidates = SmartTypingEngine.getChineseCandidates(key, emptyMap(), prefs)
-            assertTrue("Expected $expected for '$key'", candidates.any { it.text == expected })
+    fun everySinglePinyinInitialProducesChineseCandidates() {
+        for ((key, expectedWords) in com.example.engine.PinyinLexicon.singleInitialChars) {
+            val candidates = SmartTypingEngine.getChineseCandidates(key.toString(), emptyMap(), prefs)
+            assertTrue(
+                "Single-key input '$key' should show Chinese candidates",
+                candidates.any { it.text in expectedWords },
+            )
+            assertTrue(
+                "Single-key input '$key' should not show raw Latin as its only candidate",
+                candidates.any { it.text.any { ch -> ch in '\u4e00'..'\u9fff' } },
+            )
         }
     }
 }
