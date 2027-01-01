@@ -1,6 +1,7 @@
 package com.example.ime
 
 import android.annotation.SuppressLint
+import android.app.AlertDialog
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
@@ -120,6 +121,7 @@ class ZhiJianInputMethodService : InputMethodService() {
     private var candidatesScroll: HorizontalScrollView? = null
     private var candidatesRow: LinearLayout? = null
     private var aiChipView: TextView? = null
+    private var candidatesMoreView: TextView? = null
     private var keyboardBody: LinearLayout? = null
     private var navBarBottomInsetPx = 0
     private var navBarLeftInsetPx = 0
@@ -504,6 +506,24 @@ class ZhiJianInputMethodService : InputMethodService() {
             dp(36f),
         ).apply { marginStart = dp(6f) }
         topBar.addView(aiChipView, aiLp)
+
+        candidatesMoreView = TextView(this).apply {
+            text = "更多"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(7f), dp(4f), dp(7f), dp(4f))
+            minHeight = dp(32f)
+            visibility = View.GONE
+            setOnClickListener {
+                performHaptic(this)
+                showExpandedCandidates()
+            }
+        }
+        val moreLp = LinearLayout.LayoutParams(dp(44f), dp(36f)).apply {
+            marginStart = dp(4f)
+        }
+        topBar.addView(candidatesMoreView, moreLp)
 
         root.addView(topBar)
 
@@ -1903,6 +1923,16 @@ class ZhiJianInputMethodService : InputMethodService() {
         val accentText = if (dark) Color.parseColor("#60A5FA") else Color.parseColor("#2563EB")
 
         val items = computeCurrentCandidates()
+        candidatesMoreView?.visibility = if (raw.isNotEmpty() && items.size > 3) View.VISIBLE else View.GONE
+        candidatesMoreView?.apply {
+            val moreBg = if (dark) Color.parseColor("#334155") else Color.parseColor("#DBEAFE")
+            background = GradientDrawable().apply {
+                setColor(moreBg)
+                cornerRadius = dp(14f).toFloat()
+            }
+            setTextColor(if (dark) Color.parseColor("#BFDBFE") else Color.parseColor("#1D4ED8"))
+            contentDescription = "展开全部候选字"
+        }
         items.forEachIndexed { idx, item ->
             val label = if (item.isAutoFixed && !item.fixHint.isNullOrBlank()) {
                 "${item.text}·改"
@@ -1944,6 +1974,30 @@ class ZhiJianInputMethodService : InputMethodService() {
             ).apply { marginEnd = dp(6f) }
             row.addView(tv, lp)
         }
+    }
+
+    private fun showExpandedCandidates() {
+        val raw = composingBuffer.toString()
+        if (raw.isEmpty()) return
+        val items = computeCurrentCandidates()
+        if (items.isEmpty()) return
+        val labels = items.map { item ->
+            if (item.isAutoFixed && !item.fixHint.isNullOrBlank()) {
+                "${item.text}·改"
+            } else {
+                item.text
+            }
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("选择候选字")
+            .setItems(labels) { _, which ->
+                items.getOrNull(which)?.let { candidate ->
+                    performHaptic(window?.decorView ?: return@setItems)
+                    commitCandidate(candidate)
+                }
+            }
+            .setNegativeButton("关闭", null)
+            .show()
     }
 
     private fun showInlineCandidateTuneBar(raw: String, item: CandidateItem) {
