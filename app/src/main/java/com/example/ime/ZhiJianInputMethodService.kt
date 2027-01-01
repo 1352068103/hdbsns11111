@@ -30,7 +30,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.setContent
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import com.example.data.ClipboardEntry
 import com.example.data.EmojiKaomojiSnapshot
