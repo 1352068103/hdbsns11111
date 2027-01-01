@@ -352,15 +352,25 @@ object SmartTypingEngine {
         // disable initial matching.
         if (raw.contains('\'')) {
             val chunks = raw.split('\'')
-            if (chunks.isNotEmpty() && chunks.all { it.length == 1 && it[0] in 'a'..'z' }) {
-                PinyinLexicon.initialsMap[compactRaw].orEmpty().take(24)
+            val completedInitials = if (chunks.all { it.length == 1 && it[0] in 'a'..'z' }) {
+                chunks
+            } else {
+                // Keep the final unfinished chunk editable (e.g. x'c'mmm):
+                // completed one-letter chunks before it can already produce shorthand candidates.
+                chunks.dropLast(1).takeWhile { it.length == 1 && it[0] in 'a'..'z' }
+            }
+            if (completedInitials.size >= 2) {
+                val initialsKey = completedInitials.joinToString("")
+                val consumedLength = completedInitials.sumOf { it.length } + completedInitials.size - 1
+                PinyinLexicon.initialsMap[initialsKey].orEmpty().take(24)
                     .forEachIndexed { idx, word ->
                         addCandidate(
                             CandidateItem(
                                 text = word,
-                                matchedInput = raw,
+                                matchedInput = raw.substring(0, consumedLength),
                                 fixHint = "分词简拼",
                                 score = 0.12f + idx * 0.025f,
+                                consumedLength = consumedLength,
                             ),
                         )
                     }
