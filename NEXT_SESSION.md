@@ -39,14 +39,14 @@
 
 ## CI 状态（需要重新检查）
 
-写入本文时，最新提交对应 GitHub Actions：
+写入本文时，第一阶段提交对应 GitHub Actions：
 
 - Run ID：`53170662792`
 - Run 页面：https://github.com/1352068103/hdbsns11111/actions/runs/53170662792
 - 对应 SHA：`a9002a6c6a6f5981f48785cd7104eb204c2b0675`
 - 上次观察时状态：`in_progress`，正在 Android SDK setup 阶段。
 
-后续必须检查这个 run 或更新提交触发的最新 run。不能引用旧 run #57（旧 main 版本成功）来证明重构成功。旧 run #58/#59 已被更新提交取消，也不能当作最终结果。
+该 run 后来完成但失败：`Run unit tests` 中的 `:app:compileDebugKotlin` 因 `androidx.compose.ui.platform.setContent` 导入解析到不可访问的内部 API 而失败。已删除 `ZhiJianInputMethodService.kt` 中的 `import androidx.compose.ui.platform.setContent`，因为 `ComposeView` 本身提供 `setContent {}` 成员调用。修复提交：`03a0d3826517c93fc8eebe11b6d9c5aacd342086`。截至本次记录，尚未查到该修复提交对应的 Actions run，必须继续检查分支/PR 的最新 Actions 状态。不能引用旧 run #57（旧 main 版本成功）来证明重构成功。旧 run #58/#59 已被更新提交取消，也不能当作最终结果。
 
 ## 下一步执行顺序
 
