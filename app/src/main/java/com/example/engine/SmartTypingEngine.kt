@@ -374,26 +374,26 @@ object SmartTypingEngine {
                             ),
                         )
                     }
+            }
 
-                // Even when the combined initials have no phrase entry, keep
-                // each completed segment selectable as Chinese characters.
-                // For x'c'mmm this exposes x-initial and c-initial candidates
-                // while leaving the unfinished "mmm" segment in the buffer.
-                completedInitials.forEachIndexed { index, chunk ->
-                    val chunkConsumedLength = completedInitials.take(index + 1).sumOf { it.length } + index
-                    PinyinLexicon.singleInitialChars[chunk[0]].orEmpty()
-                        .forEachIndexed { charIndex, character ->
-                            addCandidate(
-                                CandidateItem(
-                                    text = character,
-                                    matchedInput = raw.substring(0, chunkConsumedLength),
-                                    fixHint = "分词声母",
-                                    score = 0.34f + index * 0.08f + charIndex * 0.012f,
-                                    consumedLength = chunkConsumedLength,
-                                ),
-                            )
-                        }
-                }
+            // Every completed initial segment remains independently selectable,
+            // including the single remaining segment after a previous selection.
+            // For x'c'mmm, selecting an x-initial character leaves c'mmm,
+            // which must still expose the c-initial character candidates.
+            completedInitials.forEachIndexed { index, chunk ->
+                val chunkConsumedLength = completedInitials.take(index + 1).sumOf { it.length } + index
+                PinyinLexicon.singleInitialChars[chunk[0]].orEmpty()
+                    .forEachIndexed { charIndex, character ->
+                        addCandidate(
+                            CandidateItem(
+                                text = character,
+                                matchedInput = raw.substring(0, chunkConsumedLength),
+                                fixHint = "分词声母",
+                                score = 0.34f + index * 0.08f + charIndex * 0.012f,
+                                consumedLength = chunkConsumedLength,
+                            ),
+                        )
+                    }
             }
         }
 
