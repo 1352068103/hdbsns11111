@@ -306,6 +306,30 @@ class SmartTypingEngineTest {
         )
         assertEquals("你好世界", fullPy.first().text)
 
+        // Imported multi-syllable phrases remain discoverable before the full Pinyin is typed.
+        val importedPrefix = SmartTypingEngine.getChineseCandidates(
+            rawBuffer = "nihao",
+            customShortcuts = emptyMap(),
+            prefs = prefs,
+            importedLexicon = index,
+        )
+        assertTrue(
+            "Expected imported phrase completion for the Pinyin prefix 'nihao'",
+            importedPrefix.any { it.text == "你好世界" && it.matchedInput == "nihaoshijie" },
+        )
+
+        // A longer unfinished prefix should use the same index rather than a full scan.
+        val longerPrefix = SmartTypingEngine.getChineseCandidates(
+            rawBuffer = "nihaos",
+            customShortcuts = emptyMap(),
+            prefs = prefs,
+            importedLexicon = index,
+        )
+        assertTrue(
+            "Expected imported phrase completion for the longer prefix 'nihaos'",
+            longerPrefix.any { it.text == "你好世界" && it.matchedInput == "nihaoshijie" },
+        )
+
         // Shorthand initials lookup ("打首字母秒出") without bogus typo noise
         val nhsj = SmartTypingEngine.getChineseCandidates(
             rawBuffer = "nhsj",
