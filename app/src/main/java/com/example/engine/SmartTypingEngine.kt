@@ -163,6 +163,22 @@ object SmartTypingEngine {
             }
         }
 
+        // Offer one-key Chinese candidates before exact-syllable early returns.
+        // Zero-initial vowels (a/e/o) also have exact syllable entries, so the
+        // later fallback would otherwise never run for those keys.
+        if (!isT9 && raw.length == 1 && raw[0] in PinyinLexicon.singleInitialChars) {
+            PinyinLexicon.singleInitialChars[raw[0]].orEmpty().forEachIndexed { idx, ch ->
+                addCandidate(
+                    CandidateItem(
+                        text = ch,
+                        matchedInput = raw,
+                        fixHint = "声母",
+                        score = 0.72f + idx * 0.04f,
+                    ),
+                )
+            }
+        }
+
         // 2. T9 9-key numeric matching
         if (isT9 && raw.all { it in '2'..'9' }) {
             for (entry in PinyinLexicon.entries) {
