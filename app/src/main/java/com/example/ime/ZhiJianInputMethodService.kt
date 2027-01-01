@@ -418,6 +418,7 @@ class ZhiJianInputMethodService : InputMethodService() {
                         },
                         onCheckEmojiUpdate = { syncEmojiKaomojiInIme(silent = false) },
                         onClearDraft = ::clearComposingBuffer,
+                        onAiCorrection = ::triggerAiCorrectionOnCursor,
                     )
                 }
             }
