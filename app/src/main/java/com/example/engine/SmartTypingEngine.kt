@@ -337,6 +337,21 @@ object SmartTypingEngine {
                 }
             }
 
+            // Imported dictionary phrases also participate in live full-Pinyin prefix completion.
+            // The prefix index avoids scanning tens of thousands of imported entries per keystroke.
+            if (compactRaw.length >= 2) {
+                importedLexicon.byPinyinPrefix[compactRaw].orEmpty().take(8).forEachIndexed { idx, imp ->
+                    addCandidate(
+                        CandidateItem(
+                            text = imp.word,
+                            matchedInput = imp.pinyin,
+                            fixHint = imp.sourceTag,
+                            score = 0.88f + (imp.pinyin.length - compactRaw.length) * 0.08f + idx * 0.025f,
+                        ),
+                    )
+                }
+            }
+
             // If this exact match is a multi-syllable phrase (or apostrophe phrase), also offer
             // DP alternative homophones & first-syllable characters for step-by-step selection.
             if (raw.contains('\'') || !FullPinyinSyllables.map.containsKey(raw)) {
@@ -417,6 +432,20 @@ object SmartTypingEngine {
                         )
                     }
                 }
+            }
+        }
+
+        // Partial full-Pinyin lookup against imported dictionaries (including long phrases).
+        if (!raw.contains('\'') && compactRaw.length in 2..12) {
+            importedLexicon.byPinyinPrefix[compactRaw].orEmpty().take(8).forEachIndexed { idx, imp ->
+                addCandidate(
+                    CandidateItem(
+                        text = imp.word,
+                        matchedInput = imp.pinyin,
+                        fixHint = imp.sourceTag,
+                        score = 0.88f + (imp.pinyin.length - compactRaw.length) * 0.08f + idx * 0.025f,
+                    ),
+                )
             }
         }
 
