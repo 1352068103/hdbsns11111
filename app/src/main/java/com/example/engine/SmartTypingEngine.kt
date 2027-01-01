@@ -340,7 +340,7 @@ object SmartTypingEngine {
             // Imported dictionary phrases also participate in live full-Pinyin prefix completion.
             // The prefix index avoids scanning tens of thousands of imported entries per keystroke.
             if (compactRaw.length >= 2) {
-                importedLexicon.byPinyinPrefix[compactRaw].orEmpty().take(8).forEachIndexed { idx, imp ->
+                importedLexicon.findPinyinPrefix(compactRaw, 8).forEachIndexed { idx, imp ->
                     addCandidate(
                         CandidateItem(
                             text = imp.word,
@@ -437,7 +437,7 @@ object SmartTypingEngine {
 
         // Partial full-Pinyin lookup against imported dictionaries (including long phrases).
         if (!raw.contains('\'') && compactRaw.length in 2..12) {
-            importedLexicon.byPinyinPrefix[compactRaw].orEmpty().take(8).forEachIndexed { idx, imp ->
+            importedLexicon.findPinyinPrefix(compactRaw, 8).forEachIndexed { idx, imp ->
                 addCandidate(
                     CandidateItem(
                         text = imp.word,
