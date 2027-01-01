@@ -18,6 +18,12 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      KEYSTORE_PATH: ${{ github.workspace }}/release-key.jks
+      STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+      KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+      SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -39,11 +45,14 @@ jobs:
         with:
           add-job-summary: never
 
-      - name: Restore fixed debug signing key
+      - name: Restore private release signing key
         run: |
-          test -s debug.keystore.base64
-          base64 --decode debug.keystore.base64 > debug.keystore
-          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey
+          test -n "$SIGNING_KEY_BASE64"
+          test -n "$KEY_ALIAS"
+          test -n "$STORE_PASSWORD"
+          test -n "$KEY_PASSWORD"
+          printf '%s' "$SIGNING_KEY_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          keytool -list -keystore "$KEYSTORE_PATH" -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS"
 
       - name: Run unit tests
         run: |
@@ -51,16 +60,16 @@ jobs:
           ./gradlew testDebugUnitTest --no-daemon --warning-mode all
 
       - name: Run Android lint
-        run: ./gradlew lintDebug --no-daemon --warning-mode all
+        run: ./gradlew lintRelease --no-daemon --warning-mode all
 
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug --no-daemon --warning-mode all
+      - name: Build signed Release APK
+        run: ./gradlew assembleRelease --no-daemon --warning-mode all
 
-      - name: Upload Debug APK
+      - name: Upload signed Release APK
         uses: actions/upload-artifact@v7
         with:
-          name: app-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: app-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
           archive: false
           if-no-files-found: error
 
