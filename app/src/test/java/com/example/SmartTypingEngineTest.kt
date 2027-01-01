@@ -483,8 +483,11 @@ class SmartTypingEngineTest {
     @Test
     fun segmentedInitialsKeepChineseCandidatesWhenFinalChunkIsIncomplete() {
         val candidates = SmartTypingEngine.getChineseCandidates("x'c'mmm", emptyMap(), prefs)
-        assertTrue("Segmented initials should expose selectable Chinese characters", candidates.any {
-            it.text.any { ch -> ch in '\u4e00'..'\u9fff' } && it.consumedLength in setOf(1, 3)
+        assertTrue("The first initial should expose selectable Chinese characters", candidates.any {
+            it.text.any { ch -> ch in '\u4e00'..'\u9fff' } && it.consumedLength == 1
+        })
+        assertTrue("The second initial should remain visible beside the first segment", candidates.any {
+            it.text.any { ch -> ch in '\u4e00'..'\u9fff' } && it.consumedLength == 3
         })
         val remaining = SmartTypingEngine.getChineseCandidates("c'mmm", emptyMap(), prefs)
         assertTrue("The next initial should remain selectable after committing the first segment", remaining.any {
