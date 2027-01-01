@@ -264,7 +264,7 @@ object SmartTypingEngine {
                     )
                 }
             }
-            return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = true, maxResults = if (isSingleInitialLookup) maxOf(maxResults, 240) else maxResults)
+            return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = true, maxResults = if (isSingleInitialLookup || raw.contains('\'')) maxOf(maxResults, 240) else maxResults)
         }
 
         val dp = computeDpPaths(raw, importedLexicon)
