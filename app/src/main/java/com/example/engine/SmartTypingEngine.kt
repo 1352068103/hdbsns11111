@@ -299,6 +299,23 @@ object SmartTypingEngine {
             importedLexicon.byInitials[compactRaw].orEmpty()
         } else emptyList()
 
+        // Resolve built-in phrase initials directly before DP/full-Pinyin fallbacks.
+        // This keeps short initial input (for example "nhm" -> "你好吗") usable
+        // even when the current buffer cannot be segmented as full Pinyin.
+        if (!raw.contains('\'') && compactRaw.length in 2..6) {
+            PinyinLexicon.initialsMap[compactRaw].orEmpty().take(12)
+                .forEachIndexed { idx, word ->
+                    addCandidate(
+                        CandidateItem(
+                            text = word,
+                            matchedInput = compactRaw,
+                            fixHint = "简拼",
+                            score = 0.10f + idx * 0.035f,
+                        ),
+                    )
+                }
+        }
+
         // Imported lexicon shorthand initials ("打首字母秒出") & learned UserDB multi-char phrase initials
         if (importedShorthand.isNotEmpty()) {
             importedShorthand.take(8).forEachIndexed { idx, imp ->
