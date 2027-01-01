@@ -117,6 +117,8 @@ private fun ZhiJianAppShell(viewModel: MainViewModel) {
     val rimeIceMeta by viewModel.rimeIceMeta.collectAsStateWithLifecycle()
     val rimeSyncState by viewModel.rimeSyncState.collectAsStateWithLifecycle()
     val clipboardEntries by viewModel.clipboardEntries.collectAsStateWithLifecycle()
+    val emojiKaomojiSnapshot by viewModel.emojiKaomojiSnapshot.collectAsStateWithLifecycle()
+    val emojiSyncState by viewModel.emojiSyncState.collectAsStateWithLifecycle()
     val novelState by viewModel.novelState.collectAsStateWithLifecycle()
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val isChatSending by viewModel.isChatSending.collectAsStateWithLifecycle()
@@ -274,6 +276,12 @@ private fun ZhiJianAppShell(viewModel: MainViewModel) {
                         onSelectAll = viewModel::selectAllText,
                         onCopy = viewModel::copySelectedOrAll,
                         onCut = viewModel::cutSelectedOrAll,
+                        emojiKaomojiSnapshot = emojiKaomojiSnapshot,
+                        isEmojiUpdating = emojiSyncState is com.example.ui.EmojiSyncState.Syncing,
+                        onOpenEmoji = viewModel::openEmojiPanel,
+                        onInsertEmoji = viewModel::insertEmoji,
+                        onInsertKaomoji = viewModel::insertKaomoji,
+                        onCheckEmojiUpdate = { viewModel.syncEmojiKaomoji(silent = false) },
                     )
 
                     AppDestination.NOVEL -> NovelScreen(
@@ -355,6 +363,10 @@ private fun ZhiJianAppShell(viewModel: MainViewModel) {
                         onDismissModelFetch = viewModel::clearModelFetchState,
                         onOpenSetup = { showSetupSubscreen = true },
                         onUpdatePrefs = viewModel::updateTypingPrefs,
+                        emojiMeta = emojiKaomojiSnapshot.meta,
+                        emojiSyncState = emojiSyncState,
+                        onToggleEmojiAutoUpdate = viewModel::setEmojiAutoUpdate,
+                        onSyncEmojiKaomoji = { viewModel.syncEmojiKaomoji(silent = false) },
                     )
                     }
                 }

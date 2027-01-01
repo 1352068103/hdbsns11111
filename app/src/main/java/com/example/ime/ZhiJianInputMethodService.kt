@@ -28,11 +28,15 @@ import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.example.data.AiRepository
 import com.example.data.AppDatabase
 import com.example.data.ClipboardHistoryStore
 import com.example.data.DictionaryRepository
 import com.example.data.DomesticAiRepository
+import com.example.data.EmojiKaomojiStore
+import com.example.data.EmojiKaomojiSyncRepository
 import com.example.data.ImportedLexiconStore
 import com.example.data.PrefsManager
 import com.example.data.WordFrequencyStore
@@ -63,6 +67,7 @@ class ZhiJianInputMethodService : InputMethodService() {
     private lateinit var wordFrequencyStore: WordFrequencyStore
     private lateinit var importedLexiconStore: ImportedLexiconStore
     private lateinit var clipboardStore: ClipboardHistoryStore
+    private lateinit var emojiKaomojiStore: EmojiKaomojiStore
     private lateinit var dictionaryRepository: DictionaryRepository
     private val aiRepository: AiRepository by lazy {
         DomesticAiRepository(
@@ -86,6 +91,12 @@ class ZhiJianInputMethodService : InputMethodService() {
     private var isSymbolMode = false
     private var showMoreSymbols = false
     private var isClipboardMode = false
+    private var isEmojiMode = false
+    private var emojiTabIsKaomoji = false
+    private var emojiCatIndex = 0
+    private var kaomojiCatIndex = 0
+    private var isEmojiUpdating = false
+    private var emojiUpdateAttemptedInSession = false
     private var isEditCursorMode = false
     private var isSelectMode = false
     private var isPasswordField = false
@@ -101,6 +112,7 @@ class ZhiJianInputMethodService : InputMethodService() {
     private var splitChipView: TextView? = null
     private var t9ChipView: TextView? = null
     private var quickToolRow: LinearLayout? = null
+    private var quickEmojiChip: TextView? = null
     private var quickClipChip: TextView? = null
     private var quickPasteChip: TextView? = null
     private var quickCopyChip: TextView? = null
@@ -109,6 +121,9 @@ class ZhiJianInputMethodService : InputMethodService() {
     private var candidatesRow: LinearLayout? = null
     private var aiChipView: TextView? = null
     private var keyboardBody: LinearLayout? = null
+    private var navBarBottomInsetPx = 0
+    private var navBarLeftInsetPx = 0
+    private var navBarRightInsetPx = 0
 
     private var keyPopupWindow: PopupWindow? = null
     private var keyPopupLabel: TextView? = null
@@ -137,6 +152,7 @@ class ZhiJianInputMethodService : InputMethodService() {
         wordFrequencyStore = WordFrequencyStore(this)
         importedLexiconStore = ImportedLexiconStore(this)
         clipboardStore = ClipboardHistoryStore(this)
+        emojiKaomojiStore = EmojiKaomojiStore(this)
         val db = AppDatabase.getInstance(this)
         dictionaryRepository = DictionaryRepository(db.customPhraseDao(), db.correctionLogDao())
         isT9Mode = false
@@ -160,9 +176,14 @@ class ZhiJianInputMethodService : InputMethodService() {
         composingBuffer.clear()
         clearPendingAutoPhrase()
         isClipboardMode = false
+        isEmojiMode = false
         isEditCursorMode = false
         isSelectMode = false
         configureForEditorInfo(info, restarting)
+        if (!emojiUpdateAttemptedInSession && emojiKaomojiStore.shouldAutoUpdateNow()) {
+            emojiUpdateAttemptedInSession = true
+            syncEmojiKaomojiInIme(silent = true)
+        }
 
         if (!restarting) {
             lastCommittedText = ""
@@ -170,6 +191,7 @@ class ZhiJianInputMethodService : InputMethodService() {
         }
         refreshKeyboardColorsAndKeys()
         updateCandidates()
+        rootLayout?.let { ViewCompat.requestApplyInsets(it) }
     }
 
     override fun onUpdateSelection(
@@ -269,6 +291,7 @@ class ZhiJianInputMethodService : InputMethodService() {
         wordFrequencyStore.reloadFromDisk()
         importedLexiconStore.reloadFromDisk()
         clipboardStore.reloadFromDisk()
+        emojiKaomojiStore.reloadIfRevisionChanged()
         serviceScope.launch {
             try {
                 customShortcuts = dictionaryRepository.getShortcutsSnapshot()
@@ -295,6 +318,15 @@ class ZhiJianInputMethodService : InputMethodService() {
     private fun dp(value: Float): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics).toInt()
 
+    private fun applyRootInsetsPadding() {
+        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val topPad = dp(if (isLandscape) 3f else 4f)
+        val bottomPad = dp(if (isLandscape) 4f else 8f) + navBarBottomInsetPx
+        val leftPad = dp(2f) + navBarLeftInsetPx
+        val rightPad = dp(2f) + navBarRightInsetPx
+        rootLayout?.setPadding(leftPad, topPad, rightPad, bottomPad)
+    }
+
     override fun onCreateInputView(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -302,9 +334,24 @@ class ZhiJianInputMethodService : InputMethodService() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
-            setPadding(dp(1f), dp(5f), dp(1f), dp(10f))
+            setPadding(dp(2f), dp(4f), dp(2f), dp(8f))
         }
         rootLayout = root
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            if (insets.bottom != navBarBottomInsetPx ||
+                insets.left != navBarLeftInsetPx ||
+                insets.right != navBarRightInsetPx
+            ) {
+                navBarBottomInsetPx = insets.bottom
+                navBarLeftInsetPx = insets.left
+                navBarRightInsetPx = insets.right
+                applyRootInsetsPadding()
+            }
+            windowInsets
+        }
 
         // Fixed-height composing & quick utility strip (clipboard / paste / copy / cursor arrows)
         val composingBar = LinearLayout(this).apply {
@@ -364,25 +411,37 @@ class ZhiJianInputMethodService : InputMethodService() {
                 }
             }
         }
-        quickClipChip = makeToolbarChip("剪贴板", 1f) {
+        quickEmojiChip = makeToolbarChip("表情", 0.92f) {
             flushComposingRaw()
-            if (!isPasswordField) clipboardStore.syncFromSystemClipboard()
-            isClipboardMode = !isClipboardMode
+            emojiKaomojiStore.reloadIfRevisionChanged()
+            isEmojiMode = !isEmojiMode
+            isClipboardMode = false
             isEditCursorMode = false
             isSelectMode = false
             refreshKeyboardColorsAndKeys()
             updateCandidates()
         }.also { tools.addView(it) }
-        quickPasteChip = makeToolbarChip("粘贴", 0.85f) {
+        quickClipChip = makeToolbarChip("剪贴板", 1.02f) {
+            flushComposingRaw()
+            if (!isPasswordField) clipboardStore.syncFromSystemClipboard()
+            isClipboardMode = !isClipboardMode
+            isEmojiMode = false
+            isEditCursorMode = false
+            isSelectMode = false
+            refreshKeyboardColorsAndKeys()
+            updateCandidates()
+        }.also { tools.addView(it) }
+        quickPasteChip = makeToolbarChip("粘贴", 0.84f) {
             performPasteLatest()
         }.also { tools.addView(it) }
-        quickCopyChip = makeToolbarChip("复制", 0.85f) {
+        quickCopyChip = makeToolbarChip("复制", 0.84f) {
             performCopyAction()
         }.also { tools.addView(it) }
-        quickEditChip = makeToolbarChip("方向/选", 1.1f) {
+        quickEditChip = makeToolbarChip("方向/选", 1.12f) {
             flushComposingRaw()
             isEditCursorMode = !isEditCursorMode
             isClipboardMode = false
+            isEmojiMode = false
             if (!isEditCursorMode) isSelectMode = false
             refreshKeyboardColorsAndKeys()
             updateCandidates()
@@ -500,26 +559,22 @@ class ZhiJianInputMethodService : InputMethodService() {
 
         val screenHeightDp = resources.configuration.screenHeightDp.takeIf { it > 0 } ?: 800
         val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val rowCount = if (!isSymbolMode && !isClipboardMode && !isEditCursorMode && typingPrefs.showNumberRow) 5 else 4
+        val rowCount = if (!isSymbolMode && !isClipboardMode && !isEmojiMode && !isEditCursorMode && typingPrefs.showNumberRow) 5 else 4
         val toolbarDp = if (isLandscape) 32f else 38f
-        val candidateDp = if (isLandscape) 36f else 48f
-        val rowGapDp = if (isLandscape) 3f else 5f
-        val maxTotalKbDp = screenHeightDp * (if (isLandscape) 0.62f else 0.56f)
-        val budgetPerRowDp = ((maxTotalKbDp - toolbarDp - candidateDp - 16f - rowGapDp * (rowCount - 1)) / rowCount)
+        val candidateDp = if (isLandscape) 34f else 40f
+        val rowGapDp = if (isLandscape) 3f else 6f
+        val maxTotalKbDp = screenHeightDp * (if (isLandscape) 0.62f else 0.48f)
+        val budgetPerRowDp = ((maxTotalKbDp - toolbarDp - candidateDp - 14f - rowGapDp * (rowCount - 1)) / rowCount)
             .coerceAtLeast(34f)
-        val desiredKeyDp = 68f * typingPrefs.keyHeightScale
+        val desiredKeyDp = 50f * typingPrefs.keyHeightScale
         val baseKeyDp = minOf(desiredKeyDp, budgetPerRowDp)
-        val letterExtraDp = (budgetPerRowDp - baseKeyDp).coerceIn(0f, 6f)
+        val letterExtraDp = if (isLandscape) 0f else (budgetPerRowDp - baseKeyDp).coerceIn(0f, 3f)
         val keyHeight = dp(baseKeyDp)
+        val bottomRowHeight = (keyHeight - dp(2f)).coerceAtLeast(dp(34f))
         val rowGapPx = dp(rowGapDp)
         val letterExtraPx = dp(letterExtraDp)
 
-        rootLayout?.setPadding(
-            dp(1f),
-            dp(if (isLandscape) 3f else 5f),
-            dp(1f),
-            dp(if (isLandscape) 4f else 10f),
-        )
+        applyRootInsetsPadding()
         composingBarView?.layoutParams = (composingBarView?.layoutParams as? LinearLayout.LayoutParams)?.apply {
             height = dp(toolbarDp)
         }
@@ -527,10 +582,10 @@ class ZhiJianInputMethodService : InputMethodService() {
             height = dp(candidateDp)
         }
         aiChipView?.apply {
-            minHeight = dp(if (isLandscape) 26f else 36f)
-            setPadding(dp(if (isLandscape) 8f else 12f), dp(if (isLandscape) 2f else 6f), dp(if (isLandscape) 8f else 12f), dp(if (isLandscape) 2f else 6f))
+            minHeight = dp(if (isLandscape) 26f else 32f)
+            setPadding(dp(if (isLandscape) 8f else 11f), dp(if (isLandscape) 2f else 4f), dp(if (isLandscape) 8f else 11f), dp(if (isLandscape) 2f else 4f))
             layoutParams = (layoutParams as? LinearLayout.LayoutParams)?.apply {
-                height = dp(if (isLandscape) 28f else 36f)
+                height = dp(if (isLandscape) 28f else 32f)
             }
         }
 
@@ -547,11 +602,26 @@ class ZhiJianInputMethodService : InputMethodService() {
                 }
             }
         }
+        styleToolChip(quickEmojiChip, isEmojiMode, visible = true)
         styleToolChip(quickClipChip, isClipboardMode, visible = !isPasswordField)
         styleToolChip(quickPasteChip, false, visible = true)
         styleToolChip(quickCopyChip, false, visible = !isPasswordField)
         styleToolChip(quickEditChip, isEditCursorMode || isSelectMode, visible = true)
         quickEditChip?.text = if (isSelectMode) "选择中" else "方向/选"
+
+        if (isEmojiMode) {
+            buildEmojiKaomojiPanel(
+                body = body,
+                panelHeight = (keyHeight * 4) + dp(rowGapDp * 3f),
+                keyBg = keyBg,
+                funcBg = funcBg,
+                activeBg = activeChipBg,
+                keyText = keyText,
+                subTextColor = subTextColor,
+                accentText = accentTextColor,
+            )
+            return
+        }
 
         if (isClipboardMode) {
             buildClipboardPanel(
@@ -634,12 +704,12 @@ class ZhiJianInputMethodService : InputMethodService() {
         bottomRow.addView(
             makeKeyView(
                 label = if (isSymbolMode) "返回" else "123",
-                weight = 1.38f,
-                heightPx = keyHeight,
+                weight = 1.22f,
+                heightPx = bottomRowHeight,
                 bg = funcBg,
                 shadow = funcShadow,
                 textColor = keyText,
-                textSizeSp = 15.5f,
+                textSizeSp = 14f,
             ) {
                 if (isSymbolMode && isDirectLatinField) {
                     isSymbolMode = false
@@ -657,12 +727,12 @@ class ZhiJianInputMethodService : InputMethodService() {
             bottomRow.addView(
                 makeKeyView(
                     label = "123",
-                    weight = 1.38f,
-                    heightPx = keyHeight,
+                    weight = 1.12f,
+                    heightPx = bottomRowHeight,
                     bg = funcBg,
                     shadow = funcShadow,
                     textColor = if (dark) Color.parseColor("#60A5FA") else Color.parseColor("#2563EB"),
-                    textSizeSp = 15.5f,
+                    textSizeSp = 14f,
                 ) {
                     showMoreSymbols = false
                     refreshKeyboardColorsAndKeys()
@@ -672,12 +742,12 @@ class ZhiJianInputMethodService : InputMethodService() {
             bottomRow.addView(
                 makeKeyView(
                     label = if (isChineseMode) "中" else "EN",
-                    weight = 1.38f,
-                    heightPx = keyHeight,
+                    weight = 1.12f,
+                    heightPx = bottomRowHeight,
                     bg = funcBg,
                     shadow = funcShadow,
                     textColor = if (dark) Color.parseColor("#60A5FA") else Color.parseColor("#2563EB"),
-                    textSizeSp = 15.5f,
+                    textSizeSp = 14.5f,
                 ) {
                     flushComposingRaw()
                     if (!isDirectLatinField) {
@@ -698,17 +768,17 @@ class ZhiJianInputMethodService : InputMethodService() {
         bottomRow.addView(
             makeKeyView(
                 label = when {
-                    isPasswordField -> "密码安全输入"
+                    isPasswordField -> "密码输入"
                     isDirectLatinField -> "English"
-                    isChineseMode -> "智键拼音 · 防误触"
-                    else -> "English · Smart"
+                    isChineseMode -> "智键拼音"
+                    else -> "English"
                 },
-                weight = 3.9f,
-                heightPx = keyHeight,
+                weight = 4.20f,
+                heightPx = bottomRowHeight,
                 bg = keyBg,
                 shadow = keyShadow,
                 textColor = subTextColor,
-                textSizeSp = 13f,
+                textSizeSp = 12.5f,
             ) {
                 onSpacePressed()
             },
@@ -717,8 +787,8 @@ class ZhiJianInputMethodService : InputMethodService() {
         if (isSymbolMode) {
             bottomRow.addView(
                 makeBackspaceKeyView(
-                    weight = 1.15f,
-                    heightPx = keyHeight,
+                    weight = 1.0f,
+                    heightPx = bottomRowHeight,
                     bg = funcBg,
                     shadow = funcShadow,
                     textColor = keyText,
@@ -730,12 +800,12 @@ class ZhiJianInputMethodService : InputMethodService() {
             bottomRow.addView(
                 makeKeyView(
                     label = commaChar,
-                    weight = 1.15f,
-                    heightPx = keyHeight,
+                    weight = 1.0f,
+                    heightPx = bottomRowHeight,
                     bg = funcBg,
                     shadow = funcShadow,
                     textColor = keyText,
-                    textSizeSp = 20f,
+                    textSizeSp = 18f,
                     swipeHint = periodChar,
                     subTextColor = subTextColor,
                     onSwipeUp = { commitPunctuationWithComposing(periodChar) },
@@ -748,12 +818,12 @@ class ZhiJianInputMethodService : InputMethodService() {
         bottomRow.addView(
             makeKeyView(
                 label = enterActionLabel(),
-                weight = 1.65f,
-                heightPx = keyHeight,
+                weight = 1.46f,
+                heightPx = bottomRowHeight,
                 bg = accentBg,
                 shadow = accentShadow,
                 textColor = Color.WHITE,
-                textSizeSp = 15.5f,
+                textSizeSp = 14f,
             ) {
                 onEnterPressed()
             },
@@ -1097,12 +1167,12 @@ class ZhiJianInputMethodService : InputMethodService() {
                 rowView.addView(
                     makeKeyView(
                         label = if (isShiftOn) "⇧" else "↑",
-                        weight = 1.14f,
+                        weight = 1.28f,
                         heightPx = rowHeight,
                         bg = if (isShiftOn) accentBg else funcBg,
                         shadow = if (isShiftOn) accentShadow else funcShadow,
                         textColor = if (isShiftOn) Color.WHITE else keyText,
-                        textSizeSp = 20f,
+                        textSizeSp = 18f,
                     ) {
                         isShiftOn = !isShiftOn
                         refreshKeyboardColorsAndKeys()
@@ -1111,7 +1181,7 @@ class ZhiJianInputMethodService : InputMethodService() {
             }
 
             if (keys.size == 9) {
-                rowView.addView(View(this), LinearLayout.LayoutParams(0, 1, 0.04f))
+                rowView.addView(View(this), LinearLayout.LayoutParams(0, 1, 0.35f))
             }
 
             for (key in keys) {
@@ -1129,7 +1199,7 @@ class ZhiJianInputMethodService : InputMethodService() {
                         bg = keyBg,
                         shadow = keyShadow,
                         textColor = keyText,
-                        textSizeSp = if (isLetter) 26f else 20f,
+                        textSizeSp = if (isLetter) 22f else 18f,
                         showPopup = typingPrefs.keyPopup,
                         swipeHint = swipeSym,
                         subTextColor = subTextColor,
@@ -1141,13 +1211,13 @@ class ZhiJianInputMethodService : InputMethodService() {
             }
 
             if (keys.size == 9) {
-                rowView.addView(View(this), LinearLayout.LayoutParams(0, 1, 0.04f))
+                rowView.addView(View(this), LinearLayout.LayoutParams(0, 1, 0.35f))
             }
 
             if (rowIdx == rows.lastIndex) {
                 rowView.addView(
                     makeBackspaceKeyView(
-                        weight = 1.14f,
+                        weight = 1.28f,
                         heightPx = rowHeight,
                         bg = funcBg,
                         shadow = funcShadow,
@@ -1187,7 +1257,7 @@ class ZhiJianInputMethodService : InputMethodService() {
         onSwipeUp: (() -> Unit)? = null,
         onClick: () -> Unit,
     ): View {
-        val radius = dp(8f).toFloat()
+        val radius = dp(6.5f).toFloat()
         val shadowLayer = GradientDrawable().apply {
             setColor(shadow)
             cornerRadius = radius
@@ -1197,13 +1267,13 @@ class ZhiJianInputMethodService : InputMethodService() {
             cornerRadius = radius
         }
         val drawable = LayerDrawable(arrayOf(shadowLayer, topLayer)).apply {
-            setLayerInset(1, 0, 0, 0, dp(2f))
+            setLayerInset(1, 0, 0, 0, dp(1.5f))
         }
 
-        val isCompactKey = heightPx < dp(50f)
+        val isCompactKey = heightPx < dp(46f)
         val showHint = swipeHint != null && heightPx >= dp(36f)
         val glyphScale = if (isCompactKey) {
-            (heightPx.toFloat() / dp(58f).coerceAtLeast(1)).coerceIn(0.72f, 1f)
+            (heightPx.toFloat() / dp(50f).coerceAtLeast(1)).coerceIn(0.76f, 1f)
         } else {
             1f
         }
@@ -1224,11 +1294,11 @@ class ZhiJianInputMethodService : InputMethodService() {
                 val hintView = TextView(this@ZhiJianInputMethodService).apply {
                     text = swipeHint
                     setTextColor(subTextColor)
-                    textSize = (if (swipeHint.length >= 2) 9.5f else 10.5f) * glyphScale
+                    textSize = (if (swipeHint.length >= 2) 8f else 9f) * glyphScale
                     maxLines = 1
                     setSingleLine(true)
                     gravity = Gravity.END
-                    setPadding(0, dp(if (isCompactKey) 1f else 2f), dp(3f), 0)
+                    setPadding(0, dp(if (isCompactKey) 1f else 2f), dp(2.5f), 0)
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1242,7 +1312,7 @@ class ZhiJianInputMethodService : InputMethodService() {
                     typeface = Typeface.DEFAULT_BOLD
                     maxLines = 1
                     gravity = Gravity.CENTER
-                    setPadding(0, dp(if (isCompactKey) 2f else 4f), 0, 0)
+                    setPadding(0, dp(if (isCompactKey) 2f else 5f), 0, 0)
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1255,8 +1325,8 @@ class ZhiJianInputMethodService : InputMethodService() {
         }
 
         view.layoutParams = LinearLayout.LayoutParams(0, heightPx, weight).apply {
-            marginStart = 0
-            marginEnd = dp(1f)
+            marginStart = dp(1.5f)
+            marginEnd = dp(1.5f)
         }
 
         var downX = 0f
@@ -1777,7 +1847,7 @@ class ZhiJianInputMethodService : InputMethodService() {
         }
         quickToolRow?.visibility = if (raw.isEmpty()) View.VISIBLE else View.GONE
         splitChipView?.visibility = if (isChineseMode && !isSymbolMode && !isT9Mode && !isDirectLatinField &&
-            !isClipboardMode && !isEditCursorMode &&
+            !isClipboardMode && !isEmojiMode && !isEditCursorMode &&
             raw.isNotEmpty() && !raw.endsWith("'")
         ) {
             View.VISIBLE
@@ -2459,6 +2529,318 @@ class ZhiJianInputMethodService : InputMethodService() {
                 Toast.makeText(this, "剪贴板为空", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    private fun syncEmojiKaomojiInIme(silent: Boolean) {
+        if (isEmojiUpdating) return
+        isEmojiUpdating = true
+        if (!silent && isEmojiMode) refreshKeyboardColorsAndKeys()
+        serviceScope.launch {
+            try {
+                val res = EmojiKaomojiSyncRepository.fetchLatest()
+                emojiKaomojiStore.applyRemoteUpdate(
+                    emojis = res.emojis,
+                    emojiVersion = res.emojiVersion,
+                    kaomoji = res.kaomoji,
+                    mirrorName = res.usedMirror,
+                    updatedAtMillis = res.updatedAtMillis,
+                )
+                if (!silent) {
+                    Toast.makeText(
+                        this@ZhiJianInputMethodService,
+                        "已更新至 Emoji ${res.emojiVersion}（${res.emojiCount} 个）与颜文字 ${res.kaomojiCount} 个",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "IME emoji/kaomoji sync failed (silent=$silent)", e)
+                if (!silent) {
+                    Toast.makeText(
+                        this@ZhiJianInputMethodService,
+                        "表情更新失败：${e.localizedMessage ?: "请检查网络"}",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            } finally {
+                isEmojiUpdating = false
+                if (isEmojiMode) refreshKeyboardColorsAndKeys()
+            }
+        }
+    }
+
+    private fun buildEmojiKaomojiPanel(
+        body: LinearLayout,
+        panelHeight: Int,
+        keyBg: Int,
+        funcBg: Int,
+        activeBg: Int,
+        keyText: Int,
+        subTextColor: Int,
+        accentText: Int,
+    ) {
+        val snap = emojiKaomojiStore.getSnapshot()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                panelHeight.coerceAtLeast(dp(180f)),
+            )
+            setPadding(dp(4f), dp(2f), dp(4f), 0)
+        }
+
+        // Top row: Back | [Emoji | 颜文字] | Refresh | Backspace
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(38f),
+            ).apply { bottomMargin = dp(4f) }
+        }
+        fun chipBtn(
+            text: String,
+            bg: Int,
+            fg: Int,
+            weight: Float = 0f,
+            onClick: () -> Unit,
+        ): TextView = TextView(this).apply {
+            this.text = text
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(fg)
+            gravity = Gravity.CENTER
+            setPadding(dp(10f), dp(4f), dp(10f), dp(4f))
+            background = GradientDrawable().apply {
+                setColor(bg)
+                cornerRadius = dp(9f).toFloat()
+            }
+            layoutParams = if (weight > 0f) {
+                LinearLayout.LayoutParams(0, dp(34f), weight).apply { marginEnd = dp(4f) }
+            } else {
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34f)).apply { marginEnd = dp(4f) }
+            }
+            setOnClickListener {
+                performHaptic(this)
+                onClick()
+            }
+        }
+        header.addView(chipBtn("← 返回", funcBg, keyText) {
+            isEmojiMode = false
+            refreshKeyboardColorsAndKeys()
+        })
+        header.addView(
+            chipBtn(
+                text = "Emoji",
+                bg = if (!emojiTabIsKaomoji) activeBg else funcBg,
+                fg = if (!emojiTabIsKaomoji) accentText else keyText,
+                weight = 1f,
+            ) {
+                emojiTabIsKaomoji = false
+                refreshKeyboardColorsAndKeys()
+            },
+        )
+        header.addView(
+            chipBtn(
+                text = "颜文字",
+                bg = if (emojiTabIsKaomoji) activeBg else funcBg,
+                fg = if (emojiTabIsKaomoji) accentText else keyText,
+                weight = 1f,
+            ) {
+                emojiTabIsKaomoji = true
+                refreshKeyboardColorsAndKeys()
+            },
+        )
+        header.addView(
+            chipBtn(
+                text = if (isEmojiUpdating) "更新中" else "更新",
+                bg = funcBg,
+                fg = if (isEmojiUpdating) accentText else keyText,
+            ) {
+                syncEmojiKaomojiInIme(silent = false)
+            },
+        )
+        header.addView(
+            chipBtn("⌫", funcBg, keyText) {
+                onBackspace()
+            }.apply {
+                (layoutParams as LinearLayout.LayoutParams).marginEnd = 0
+            },
+        )
+        container.addView(header)
+
+        // Category strip
+        val catScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(30f),
+            ).apply { bottomMargin = dp(4f) }
+        }
+        val catRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        if (!emojiTabIsKaomoji) {
+            val safeIdx = emojiCatIndex.coerceIn(0, (snap.emojiCategories.size - 1).coerceAtLeast(0))
+            emojiCatIndex = safeIdx
+            snap.emojiCategories.forEachIndexed { idx, cat ->
+                val selected = idx == safeIdx
+                val tv = TextView(this).apply {
+                    text = cat.label
+                    textSize = 11.5f
+                    typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    setTextColor(if (selected) accentText else subTextColor)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(10f), dp(3f), dp(10f), dp(3f))
+                    background = GradientDrawable().apply {
+                        setColor(if (selected) activeBg else funcBg)
+                        cornerRadius = dp(8f).toFloat()
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        dp(28f),
+                    ).apply { marginEnd = dp(4f) }
+                    setOnClickListener {
+                        performHaptic(this)
+                        emojiCatIndex = idx
+                        refreshKeyboardColorsAndKeys()
+                    }
+                }
+                catRow.addView(tv)
+            }
+        } else {
+            val safeIdx = kaomojiCatIndex.coerceIn(0, (snap.kaomojiCategories.size - 1).coerceAtLeast(0))
+            kaomojiCatIndex = safeIdx
+            snap.kaomojiCategories.forEachIndexed { idx, cat ->
+                val selected = idx == safeIdx
+                val tv = TextView(this).apply {
+                    text = cat.label
+                    textSize = 11.5f
+                    typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    setTextColor(if (selected) accentText else subTextColor)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(10f), dp(3f), dp(10f), dp(3f))
+                    background = GradientDrawable().apply {
+                        setColor(if (selected) activeBg else funcBg)
+                        cornerRadius = dp(8f).toFloat()
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        dp(28f),
+                    ).apply { marginEnd = dp(4f) }
+                    setOnClickListener {
+                        performHaptic(this)
+                        kaomojiCatIndex = idx
+                        refreshKeyboardColorsAndKeys()
+                    }
+                }
+                catRow.addView(tv)
+            }
+        }
+        catScroll.addView(catRow)
+        container.addView(catScroll)
+
+        // Scrollable grid
+        val gridScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f,
+            )
+        }
+        val grid = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        if (!emojiTabIsKaomoji) {
+            val items = snap.emojiCategories.getOrNull(emojiCatIndex)?.items.orEmpty()
+            val cols = 7
+            items.chunked(cols).forEach { chunk ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(44f),
+                    )
+                }
+                chunk.forEach { glyph ->
+                    val tv = TextView(this).apply {
+                        text = glyph
+                        textSize = 23f
+                        gravity = Gravity.CENTER
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                        setOnClickListener {
+                            performHaptic(this)
+                            emojiKaomojiStore.recordEmojiUsed(glyph)
+                            commitTextDirect(glyph)
+                        }
+                    }
+                    row.addView(tv)
+                }
+                repeat(cols - chunk.size) {
+                    row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+                }
+                grid.addView(row)
+            }
+        } else {
+            val items = snap.kaomojiCategories.getOrNull(kaomojiCatIndex)?.items.orEmpty()
+            val cols = 3
+            items.chunked(cols).forEach { chunk ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(44f),
+                    ).apply { bottomMargin = dp(4f) }
+                }
+                chunk.forEach { text ->
+                    val tv = TextView(this).apply {
+                        this.text = text
+                        textSize = 13f
+                        setTextColor(keyText)
+                        gravity = Gravity.CENTER
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                        setPadding(dp(4f), dp(4f), dp(4f), dp(4f))
+                        background = GradientDrawable().apply {
+                            setColor(keyBg)
+                            cornerRadius = dp(9f).toFloat()
+                        }
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                            marginEnd = dp(4f)
+                        }
+                        setOnClickListener {
+                            performHaptic(this)
+                            emojiKaomojiStore.recordKaomojiUsed(text)
+                            commitTextDirect(text)
+                        }
+                    }
+                    row.addView(tv)
+                }
+                repeat(cols - chunk.size) {
+                    row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+                }
+                grid.addView(row)
+            }
+        }
+        gridScroll.addView(grid)
+        container.addView(gridScroll)
+
+        // Slim version footer
+        val footer = TextView(this).apply {
+            text = "Emoji ${snap.meta.emojiVersion} (${snap.meta.emojiCount}) · 颜文字 (${snap.meta.kaomojiCount})"
+            textSize = 10f
+            setTextColor(subTextColor)
+            setPadding(dp(4f), dp(2f), dp(4f), 0)
+        }
+        container.addView(footer)
+
+        body.addView(container)
     }
 
     companion object {

@@ -2,11 +2,19 @@ package com.example.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
 import com.example.engine.ImportedLexEntry
 import com.example.engine.ImportedLexiconIndex
 import com.example.engine.QwertyAdjacency
 import com.example.engine.RimeDictParser
+import java.io.BufferedInputStream
+import java.io.BufferedReader
+import java.io.BufferedWriter
 import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.util.zip.GZIPInputStream
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,7 +66,7 @@ class ImportedLexiconStore(context: Context) {
 
     init {
         seedStarterIfFirstRun()
-        reloadFromDisk()
+        reloadIfRevisionChanged()
         metaPrefs.registerOnSharedPreferenceChangeListener(prefListener)
     }
 
@@ -214,18 +222,30 @@ class ImportedLexiconStore(context: Context) {
     }
 
     private fun writeEntriesLocked(entries: List<ImportedLexEntry>) {
-        val sb = StringBuilder(entries.size * 32)
-        for (e in entries) {
-            val cleanWord = e.word.replace("\t", " ").replace("\n", "")
-            val cleanSrc = e.sourceTag.replace("\t", " ").replace("\n", "")
-            sb.append(cleanWord).append('\t')
-                .append(e.pinyin).append('\t')
-                .append(e.initials).append('\t')
-                .append(e.t9).append('\t')
-                .append(e.weight).append('\t')
-                .append(cleanSrc).append('\n')
+        val tmpFile = File(lexFile.parentFile, "$FILE_NAME.tmp")
+        BufferedWriter(OutputStreamWriter(FileOutputStream(tmpFile), Charsets.UTF_8), 32 * 1024).use { writer ->
+            for (e in entries) {
+                val cleanWord = e.word.replace("\t", " ").replace("\n", "")
+                val cleanSrc = e.sourceTag.replace("\t", " ").replace("\n", "")
+                writer.write(cleanWord)
+                writer.write("\t")
+                writer.write(e.pinyin)
+                writer.write("\t")
+                writer.write(e.initials)
+                writer.write("\t")
+                writer.write(e.t9)
+                writer.write("\t")
+                writer.write(e.weight.toString())
+                writer.write("\t")
+                writer.write(cleanSrc)
+                writer.write("\n")
+            }
         }
-        lexFile.writeText(sb.toString(), Charsets.UTF_8)
+        if (lexFile.exists()) lexFile.delete()
+        if (!tmpFile.renameTo(lexFile)) {
+            tmpFile.copyTo(lexFile, overwrite = true)
+            tmpFile.delete()
+        }
         val nextRev = metaPrefs.getLong(KEY_REVISION, 0L) + 1L
         loadedRevision = nextRev
         metaPrefs.edit().putLong(KEY_REVISION, nextRev).apply()
@@ -256,23 +276,100 @@ class ImportedLexiconStore(context: Context) {
         if (metaPrefs.getBoolean(KEY_SEEDED, false)) return
         synchronized(lock) {
             if (metaPrefs.getBoolean(KEY_SEEDED, false)) return
-            val defaultPack = starterPacks.first()
-            val parsed = RimeDictParser.parse(defaultPack.rawYaml, sourceTag = defaultPack.sourceTag)
-            metaPrefs.edit()
-                .putBoolean(KEY_SEEDED, true)
-                .putStringSet(KEY_PACKS, setOf(defaultPack.id))
-                .apply()
-            _installedPacks.value = setOf(defaultPack.id)
-            writeEntriesLocked(parsed)
+            val existingEntries = if (lexFile.exists()) {
+                parseTsvFile(lexFile).entries.filterNot { it.sourceTag == "雾凇底座" }
+            } else {
+                emptyList()
+            }
+            val bundledEntries = readBundledAssetEntries()
+            if (bundledEntries.isNotEmpty()) {
+                val merged = if (existingEntries.isEmpty()) {
+                    bundledEntries
+                } else {
+                    val map = LinkedHashMap<String, ImportedLexEntry>(bundledEntries.size + existingEntries.size)
+                    for (e in bundledEntries) {
+                        map["${e.pinyin}\u0000${e.word}"] = e
+                    }
+                    for (e in existingEntries) {
+                        val k = "${e.pinyin}\u0000${e.word}"
+                        val prev = map[k]
+                        map[k] = if (prev != null && prev.weight > e.weight) prev else e
+                    }
+                    map.values.sortedByDescending { it.weight }.take(MAX_STORED_ENTRIES)
+                }
+                metaPrefs.edit()
+                    .putBoolean(KEY_SEEDED, true)
+                    .putStringSet(KEY_PACKS, metaPrefs.getStringSet(KEY_PACKS, emptySet()).orEmpty() + "rime_ice_base")
+                    .apply()
+                _installedPacks.value = metaPrefs.getStringSet(KEY_PACKS, emptySet()).orEmpty().toSet()
+                writeEntriesLocked(merged)
+            } else {
+                val defaultPack = starterPacks.first()
+                val parsed = RimeDictParser.parse(defaultPack.rawYaml, sourceTag = defaultPack.sourceTag)
+                metaPrefs.edit()
+                    .putBoolean(KEY_SEEDED, true)
+                    .putStringSet(KEY_PACKS, setOf(defaultPack.id))
+                    .apply()
+                _installedPacks.value = setOf(defaultPack.id)
+                writeEntriesLocked(parsed)
+            }
         }
     }
 
+    private fun readBundledAssetEntries(): List<ImportedLexEntry> {
+        val candidateNames = listOf(BUNDLED_ASSET_PLAIN, BUNDLED_ASSET_GZ)
+        var lastError: Exception? = null
+        for (assetName in candidateNames) {
+            try {
+                appContext.assets.open(assetName).use { rawStream ->
+                    val buffered = BufferedInputStream(rawStream, 32 * 1024)
+                    buffered.mark(2)
+                    val b0 = buffered.read()
+                    val b1 = buffered.read()
+                    buffered.reset()
+                    val isGzip = (b0 == 0x1f && b1 == 0x8b)
+                    val input = if (isGzip) GZIPInputStream(buffered) else buffered
+                    BufferedReader(InputStreamReader(input, Charsets.UTF_8), 32 * 1024).use { reader ->
+                        val list = ArrayList<ImportedLexEntry>(46_000)
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isBlank()) continue
+                            val cols = line.split('\t')
+                            if (cols.size >= 5) {
+                                val word = cols[0]
+                                val py = cols[1]
+                                val initials = cols[2]
+                                val t9 = cols[3].ifEmpty { QwertyAdjacency.toT9Digits(py) }
+                                val weight = cols[4].toIntOrNull() ?: 100
+                                val src = cols.getOrElse(5) { "内置词库" }
+                                if (word.isNotEmpty() && py.isNotEmpty()) {
+                                    list.add(ImportedLexEntry(word, py, initials, t9, weight, src))
+                                }
+                            }
+                        }
+                        if (list.isNotEmpty()) return list
+                    }
+                }
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        if (lastError != null) {
+            Log.w(TAG, "Failed to load bundled lexicon asset", lastError)
+        }
+        return emptyList()
+    }
+
     companion object {
+        private const val TAG = "ImportedLexiconStore"
         private const val FILE_NAME = "zhijian_imported_lexicon.tsv"
+        // AGP/AAPT2 decompresses .gz assets and strips the .gz suffix during mergeAssets.
+        private const val BUNDLED_ASSET_PLAIN = "bundled_lexicon.tsv"
+        private const val BUNDLED_ASSET_GZ = "bundled_lexicon.tsv.gz"
         private const val META_PREFS = "zhijian_imported_meta"
         private const val KEY_REVISION = "rev"
         private const val KEY_PACKS = "packs"
-        private const val KEY_SEEDED = "seeded_v1"
+        private const val KEY_SEEDED = "seeded_v2_bundled"
         private const val KEY_RIME_SYNC_AT = "rime_sync_at"
         private const val KEY_RIME_TABLES = "rime_tables"
         private const val KEY_RIME_MIRROR = "rime_mirror"

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.SentimentSatisfiedAlt
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -76,6 +77,7 @@ import kotlinx.coroutines.launch
 fun KeyboardQuickToolStrip(
     layoutMode: KeyboardLayoutMode,
     isSelectMode: Boolean,
+    onOpenEmoji: () -> Unit = {},
     onOpenClipboard: () -> Unit,
     onQuickPaste: () -> Unit,
     onQuickCopy: () -> Unit,
@@ -85,10 +87,20 @@ fun KeyboardQuickToolStrip(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        ToolbarPillButton(
+            label = "表情",
+            icon = Icons.Filled.SentimentSatisfiedAlt,
+            selected = layoutMode == KeyboardLayoutMode.EMOJI,
+            onClick = onOpenEmoji,
+            contentDesc = stringResource(R.string.cd_emoji_panel),
+            modifier = Modifier
+                .weight(0.95f)
+                .testTag("toolbar_emoji"),
+        )
         ToolbarPillButton(
             label = "剪贴板",
             icon = Icons.Filled.ContentPaste,
@@ -96,7 +108,7 @@ fun KeyboardQuickToolStrip(
             onClick = onOpenClipboard,
             contentDesc = stringResource(R.string.cd_clipboard),
             modifier = Modifier
-                .weight(1f)
+                .weight(1.05f)
                 .testTag("toolbar_clipboard"),
         )
         ToolbarPillButton(
@@ -106,7 +118,7 @@ fun KeyboardQuickToolStrip(
             onClick = onQuickPaste,
             contentDesc = stringResource(R.string.cd_paste),
             modifier = Modifier
-                .weight(0.9f)
+                .weight(0.85f)
                 .testTag("toolbar_paste"),
         )
         ToolbarPillButton(
@@ -116,7 +128,7 @@ fun KeyboardQuickToolStrip(
             onClick = onQuickCopy,
             contentDesc = stringResource(R.string.cd_copy),
             modifier = Modifier
-                .weight(0.9f)
+                .weight(0.85f)
                 .testTag("toolbar_copy"),
         )
         ToolbarPillButton(
@@ -126,7 +138,7 @@ fun KeyboardQuickToolStrip(
             onClick = onOpenEditCursor,
             contentDesc = stringResource(R.string.cd_edit_cursor),
             modifier = Modifier
-                .weight(1.1f)
+                .weight(1.15f)
                 .testTag("toolbar_edit_cursor"),
         )
     }
@@ -155,23 +167,23 @@ private fun ToolbarPillButton(
             .border(1.dp, borderColor, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .semantics { contentDescription = contentDesc }
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = fg,
-                modifier = Modifier.size(14.dp),
+                modifier = Modifier.size(13.dp),
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 11.5.sp,
+                    fontSize = 11.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                 ),
                 color = fg,

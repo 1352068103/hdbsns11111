@@ -17,6 +17,10 @@ import com.example.data.CorrectionLogEntity
 import com.example.data.CustomPhraseEntity
 import com.example.data.DictionaryRepository
 import com.example.data.DomesticAiRepository
+import com.example.data.EmojiKaomojiSnapshot
+import com.example.data.EmojiKaomojiStore
+import com.example.data.EmojiKaomojiSyncRepository
+import com.example.data.EmojiKaomojiSyncResult
 import com.example.data.ImportedLexiconStore
 import com.example.data.NovelPrefsStore
 import com.example.data.NovelWorkspaceState
@@ -57,6 +61,7 @@ enum class KeyboardLayoutMode {
     SYMBOLS,
     CLIPBOARD,
     EDIT_CURSOR,
+    EMOJI,
 }
 
 enum class CursorDirection {
@@ -117,6 +122,13 @@ sealed interface RimeSyncState {
     data class Error(val message: String) : RimeSyncState
 }
 
+sealed interface EmojiSyncState {
+    data object Idle : EmojiSyncState
+    data class Syncing(val statusText: String) : EmojiSyncState
+    data class Success(val result: EmojiKaomojiSyncResult) : EmojiSyncState
+    data class Error(val message: String) : EmojiSyncState
+}
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val db = AppDatabase.getInstance(application)
     private val dictionaryRepository = DictionaryRepository(db.customPhraseDao(), db.correctionLogDao())
@@ -126,6 +138,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val novelStore = NovelPrefsStore(application)
     val clipboardStore = ClipboardHistoryStore(application)
     val clipboardEntries: StateFlow<List<ClipboardEntry>> = clipboardStore.entries
+    val emojiKaomojiStore = EmojiKaomojiStore(application)
+    val emojiKaomojiSnapshot: StateFlow<EmojiKaomojiSnapshot> = emojiKaomojiStore.snapshot
     private val pendingPhrasePinyin = StringBuilder()
     private val pendingPhraseText = StringBuilder()
     private val domesticAiRepository = DomesticAiRepository(
@@ -175,6 +189,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _rimeSyncState = MutableStateFlow<RimeSyncState>(RimeSyncState.Idle)
     val rimeSyncState: StateFlow<RimeSyncState> = _rimeSyncState.asStateFlow()
 
+    private val _emojiSyncState = MutableStateFlow<EmojiSyncState>(EmojiSyncState.Idle)
+    val emojiSyncState: StateFlow<EmojiSyncState> = _emojiSyncState.asStateFlow()
+
     private val shortcutMap: StateFlow<Map<String, String>> = customPhrases
         .combine(MutableStateFlow(Unit)) { list, _ ->
             list.associate { it.shortcut.lowercase() to it.expansion }
@@ -203,6 +220,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 Pair(shortcuts to prefs, freq to lex)
             }.collect {
                 recomputeCandidates()
+            }
+        }
+        viewModelScope.launch {
+            if (emojiKaomojiStore.shouldAutoUpdateNow()) {
+                syncEmojiKaomoji(silent = true)
             }
         }
         // Default to full 26-key QWERTY layout with enlarged keys
@@ -549,6 +571,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isSelectMode = if (next == KeyboardLayoutMode.EDIT_CURSOR) it.isSelectMode else false,
             )
         }
+    }
+
+    fun openEmojiPanel() {
+        flushComposingRaw()
+        emojiKaomojiStore.reloadIfRevisionChanged()
+        _labState.update {
+            val next = if (it.layoutMode == KeyboardLayoutMode.EMOJI) {
+                KeyboardLayoutMode.QWERTY
+            } else {
+                KeyboardLayoutMode.EMOJI
+            }
+            it.copy(layoutMode = next, isSelectMode = false)
+        }
+    }
+
+    fun insertEmoji(glyph: String) {
+        if (glyph.isEmpty()) return
+        flushComposingRaw()
+        emojiKaomojiStore.recordEmojiUsed(glyph)
+        commitRawText(glyph)
+    }
+
+    fun insertKaomoji(text: String) {
+        if (text.isEmpty()) return
+        flushComposingRaw()
+        emojiKaomojiStore.recordKaomojiUsed(text)
+        commitRawText(text)
+    }
+
+    fun setEmojiAutoUpdate(enabled: Boolean) {
+        emojiKaomojiStore.setAutoUpdateEnabled(enabled)
+    }
+
+    fun syncEmojiKaomoji(silent: Boolean = false) {
+        if (_emojiSyncState.value is EmojiSyncState.Syncing) return
+        if (!silent) {
+            _emojiSyncState.value = EmojiSyncState.Syncing("正在检查最新 Emoji 与颜文字库...")
+        }
+        viewModelScope.launch {
+            try {
+                val res = EmojiKaomojiSyncRepository.fetchLatest { status ->
+                    if (!silent) {
+                        _emojiSyncState.value = EmojiSyncState.Syncing(status)
+                    }
+                }
+                withContext(Dispatchers.IO) {
+                    emojiKaomojiStore.applyRemoteUpdate(
+                        emojis = res.emojis,
+                        emojiVersion = res.emojiVersion,
+                        kaomoji = res.kaomoji,
+                        mirrorName = res.usedMirror,
+                        updatedAtMillis = res.updatedAtMillis,
+                    )
+                }
+                if (!silent) {
+                    _emojiSyncState.value = EmojiSyncState.Success(res)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Emoji/kaomoji update failed (silent=$silent)", e)
+                if (!silent) {
+                    _emojiSyncState.value = EmojiSyncState.Error(
+                        e.localizedMessage ?: "更新失败，请检查网络连接。",
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissEmojiSyncState() {
+        _emojiSyncState.value = EmojiSyncState.Idle
     }
 
     fun returnToMainKeyboard() {

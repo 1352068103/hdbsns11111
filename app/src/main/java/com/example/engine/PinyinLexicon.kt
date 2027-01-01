@@ -17,8 +17,53 @@ object PinyinLexicon {
     private val rawChinesePhrases: List<Pair<String, List<String>>> = listOf(
         // Greetings & common conversation
         "nihao" to listOf("你好", "拟好"),
+        "nihaoma" to listOf("你好吗"),
         "nihaoya" to listOf("你好呀", "你好啊"),
         "ninhao" to listOf("您好"),
+        "zaima" to listOf("在吗"),
+        "haoma" to listOf("好吗"),
+        "keyima" to listOf("可以吗"),
+        "duima" to listOf("对吗"),
+        "shibushi" to listOf("是不是"),
+        "buzhidao" to listOf("不知道"),
+        "zhidaole" to listOf("知道了"),
+        "zenmele" to listOf("怎么了"),
+        "ganma" to listOf("干嘛"),
+        "ganshenme" to listOf("干什么"),
+        "haobuhao" to listOf("好不好"),
+        "xingbuxing" to listOf("行不行"),
+        "duibudui" to listOf("对不对"),
+        "youmeiyou" to listOf("有没有"),
+        "mingbaile" to listOf("明白了"),
+        "kandaole" to listOf("看到了"),
+        "tingdaole" to listOf("听到了"),
+        "haoba" to listOf("好吧"),
+        "xingba" to listOf("行吧"),
+        "suanle" to listOf("算了"),
+        "keyile" to listOf("可以了"),
+        "meibanfa" to listOf("没办法"),
+        "meishier" to listOf("没事儿"),
+        "henbucuo" to listOf("很不错"),
+        "shizhende" to listOf("是真的"),
+        "zheshi" to listOf("这是"),
+        "nashi" to listOf("那是"),
+        "nishuo" to listOf("你说"),
+        "woshuo" to listOf("我说"),
+        "woye" to listOf("我也"),
+        "niye" to listOf("你也"),
+        "woxiang" to listOf("我想"),
+        "nihai" to listOf("你还"),
+        "bumingbai" to listOf("不明白"),
+        "meikandong" to listOf("没看懂"),
+        "kandong" to listOf("看懂"),
+        "buxuyao" to listOf("不需要"),
+        "jide" to listOf("记得"),
+        "wangle" to listOf("忘了"),
+        "shengqile" to listOf("生气了"),
+        "bieshengqi" to listOf("别生气"),
+        "chifanlema" to listOf("吃饭了吗"),
+        "zaodianxiuxi" to listOf("早点休息"),
+        "zhenmeiyou" to listOf("真没有"),
         "zaoshanghao" to listOf("早上好"),
         "wanshanghao" to listOf("晚上好"),
         "xiawuhao" to listOf("下午好"),
@@ -139,12 +184,28 @@ object PinyinLexicon {
         "tebie" to listOf("特别"),
         "bijiao" to listOf("比较"),
         "henhao" to listOf("很好"),
+        "hennan" to listOf("很难"),
+        "nanyong" to listOf("难用"),
+        "hennanyong" to listOf("很难用"),
+        "henhaoyong" to listOf("很好用"),
+        "buhaoyong" to listOf("不好用"),
+        "meifayong" to listOf("没法用"),
+        "zhendehennan" to listOf("真的很难"),
+        "zhendehennanyong" to listOf("真的很难用"),
+        "zhendehaoyong" to listOf("真的好用"),
+        "zhendebucuo" to listOf("真的不错"),
+        "anjian" to listOf("按键"),
+        "anniu" to listOf("按钮"),
         "taikuaile" to listOf("太快了"),
         "taihaole" to listOf("太好了"),
         "taibangle" to listOf("太棒了"),
         "taikexile" to listOf("太可惜了"),
         "taifanle" to listOf("太烦了"),
         "tainanle" to listOf("太难了"),
+        "taidale" to listOf("太大了"),
+        "taixiaole" to listOf("太小了"),
+        "taichangle" to listOf("太长了"),
+        "taikuanle" to listOf("太宽了"),
         "taiduole" to listOf("太多了"),
         "zhiyao" to listOf("只要"),
         "zhiyou" to listOf("只有"),
@@ -792,6 +853,45 @@ object PinyinLexicon {
     val exactMap: Map<String, List<String>> by lazy {
         entries.associate { it.pinyin to it.words }
     }
+
+    /** Multi-character phrases indexed by syllable initials (e.g. "py" -> ["拼音"], "zd" -> ["真的"]). */
+    val initialsMap: Map<String, List<String>> by lazy {
+        val map = linkedMapOf<String, MutableList<String>>()
+        for ((pyRaw, words) in rawChinesePhrases) {
+            if (pyRaw.contains('\'')) continue
+            val initials = extractInitials(pyRaw.lowercase())
+            if (initials.length < 2) continue
+            val list = map.getOrPut(initials) { mutableListOf() }
+            for (w in words) {
+                if (w !in list) list.add(w)
+            }
+        }
+        map.mapValues { (_, v) -> v.toList() }
+    }
+
+    /** High-frequency everyday characters for each single Mandarin initial (声母) fallback. */
+    val singleInitialChars: Map<Char, List<String>> = mapOf(
+        'b' to listOf("不", "吧", "把", "被", "比", "本", "别", "办", "帮", "白"),
+        'p' to listOf("怕", "跑", "陪", "平", "旁", "拼", "评", "碰", "篇", "皮"),
+        'm' to listOf("吗", "没", "嘛", "们", "么", "买", "卖", "美", "明", "每"),
+        'f' to listOf("发", "放", "分", "法", "非", "飞", "房", "饭", "风", "服"),
+        'd' to listOf("的", "到", "都", "对", "大", "点", "多", "得", "打", "带"),
+        't' to listOf("他", "她", "太", "听", "天", "同", "头", "题", "提", "条"),
+        'n' to listOf("你", "那", "能", "呢", "哪", "难", "年", "内", "南", "男"),
+        'l' to listOf("了", "来", "里", "两", "老", "理", "力", "路", "留", "拉"),
+        'g' to listOf("个", "给", "过", "跟", "更", "高", "干", "刚", "关", "光"),
+        'k' to listOf("可", "看", "开", "快", "口", "靠", "空", "课", "苦", "客"),
+        'h' to listOf("好", "很", "还", "会", "和", "后", "回", "话", "黑", "火"),
+        'j' to listOf("就", "叫", "觉", "加", "进", "家", "见", "讲", "近", "今"),
+        'q' to listOf("去", "请", "起", "前", "钱", "全", "情", "清", "气", "期"),
+        'x' to listOf("想", "小", "下", "先", "现", "笑", "写", "新", "心", "行"),
+        'z' to listOf("在", "这", "真", "做", "走", "再", "最", "总", "找", "只"),
+        'c' to listOf("才", "从", "错", "吃", "出", "长", "次", "处", "词", "猜"),
+        's' to listOf("是", "说", "上", "时", "手", "少", "事", "送", "算", "试"),
+        'r' to listOf("人", "让", "如", "然", "日", "入", "认", "热", "软", "容"),
+        'y' to listOf("有", "也", "一", "要", "用", "又", "样", "因", "已", "以"),
+        'w' to listOf("我", "为", "问", "完", "晚", "忘", "外", "无", "位", "万"),
+    )
 
     // Contextual bigram / trigram next-word suggestions
     val nextWordMap: Map<String, List<String>> = mapOf(

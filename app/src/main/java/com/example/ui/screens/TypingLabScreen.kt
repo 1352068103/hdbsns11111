@@ -87,6 +87,7 @@ import com.example.ui.LastFixBanner
 import com.example.ui.TypingLabState
 import com.example.ui.components.TactileComposeKeyboard
 import com.example.data.ClipboardEntry
+import com.example.data.EmojiKaomojiSnapshot
 import com.example.ui.CursorDirection
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalKeyboardColors
@@ -131,6 +132,12 @@ fun TypingLabScreen(
     onSelectAll: () -> Unit = {},
     onCopy: () -> String? = { null },
     onCut: () -> String? = { null },
+    emojiKaomojiSnapshot: EmojiKaomojiSnapshot = EmojiKaomojiSnapshot(),
+    isEmojiUpdating: Boolean = false,
+    onOpenEmoji: () -> Unit = {},
+    onInsertEmoji: (String) -> Unit = {},
+    onInsertKaomoji: (String) -> Unit = {},
+    onCheckEmojiUpdate: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -651,6 +658,12 @@ fun TypingLabScreen(
                     Toast.LENGTH_SHORT,
                 ).show()
             },
+            emojiKaomojiSnapshot = emojiKaomojiSnapshot,
+            isEmojiUpdating = isEmojiUpdating,
+            onOpenEmoji = onOpenEmoji,
+            onInsertEmoji = onInsertEmoji,
+            onInsertKaomoji = onInsertKaomoji,
+            onCheckEmojiUpdate = onCheckEmojiUpdate,
             maxKeyboardHeight = maxKeyboardHeight,
         )
         }

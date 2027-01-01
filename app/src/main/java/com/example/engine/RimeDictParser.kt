@@ -33,7 +33,10 @@ data class ImportedLexiconIndex(
             if (entries.isEmpty()) return EMPTY
             val sorted = entries
                 .distinctBy { "${it.pinyin}\u0000${it.word}" }
-                .sortedByDescending { it.weight }
+                .sortedWith(
+                    compareBy<ImportedLexEntry> { it.sourceTag.startsWith("内置") }
+                        .thenByDescending { it.weight },
+                )
             val byPinyin = HashMap<String, MutableList<ImportedLexEntry>>()
             val byInitials = HashMap<String, MutableList<ImportedLexEntry>>()
             val byT9 = HashMap<String, MutableList<ImportedLexEntry>>()

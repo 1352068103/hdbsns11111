@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SentimentSatisfiedAlt
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
@@ -64,11 +65,16 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AiProvider
+import com.example.data.EmojiKaomojiMeta
 import com.example.engine.TypingPreferences
+import com.example.ui.EmojiSyncState
 import com.example.ui.ModelFetchState
 import com.example.ui.components.ModelPickerDialog
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.ThemeMode
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -89,6 +95,10 @@ fun SettingsScreen(
     onDismissModelFetch: () -> Unit,
     onOpenSetup: () -> Unit,
     onUpdatePrefs: ((TypingPreferences) -> TypingPreferences) -> Unit,
+    emojiMeta: EmojiKaomojiMeta = EmojiKaomojiMeta(),
+    emojiSyncState: EmojiSyncState = EmojiSyncState.Idle,
+    onToggleEmojiAutoUpdate: (Boolean) -> Unit = {},
+    onSyncEmojiKaomoji: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val currentKeySaved = aiProvider.keyGroup in savedKeyGroups
@@ -484,6 +494,67 @@ fun SettingsScreen(
             )
         }
 
+        // Emoji & Kaomoji auto-update card
+        SettingsSectionCard(title = "Emoji 与颜文字（自动更新）", icon = Icons.Filled.SentimentSatisfiedAlt) {
+            val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
+            val lastUpdatedLabel = if (emojiMeta.lastUpdatedAt > 0L) {
+                dateFmt.format(Date(emojiMeta.lastUpdatedAt))
+            } else {
+                "使用安装包内置最新快照"
+            }
+            Text(
+                text = "当前已就绪：Emoji ${emojiMeta.emojiVersion}（${emojiMeta.emojiCount} 个）· 颜文字 ${emojiMeta.kaomojiCount} 个\n上次更新：$lastUpdatedLabel（来源：${emojiMeta.lastMirror}）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            SettingToggleRow(
+                title = "每周自动更新最新表情与颜文字",
+                subtitle = "开启后打开应用时在后台静默检查最新 Unicode Emoji 与颜文字库，断网不受影响",
+                checked = emojiMeta.autoUpdateEnabled,
+                testTag = "toggle_emoji_auto_update",
+                onCheckedChange = onToggleEmojiAutoUpdate,
+            )
+            val isEmojiSyncing = emojiSyncState is EmojiSyncState.Syncing
+            OutlinedButton(
+                onClick = onSyncEmojiKaomoji,
+                enabled = !isEmojiSyncing,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sync_emoji_button"),
+            ) {
+                if (isEmojiSyncing) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text((emojiSyncState as EmojiSyncState.Syncing).statusText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("立即检查更新")
+                }
+            }
+            when (emojiSyncState) {
+                is EmojiSyncState.Success -> Text(
+                    text = "更新完成：Emoji ${emojiSyncState.result.emojiVersion}（${emojiSyncState.result.emojiCount} 个），颜文字 ${emojiSyncState.result.kaomojiCount} 个",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+                is EmojiSyncState.Error -> Text(
+                    text = emojiSyncState.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                else -> Unit
+            }
+        }
+
         // Tactile feel
         SettingsSectionCard(title = "按键手感与高度", icon = Icons.Filled.TouchApp) {
             val scalePct = (prefs.keyHeightScale * 100).roundToInt()
@@ -497,9 +568,9 @@ fun SettingsScreen(
                     text = "$scalePct% · ${
                         when {
                             prefs.keyHeightScale < 0.95f -> "紧凑"
-                            prefs.keyHeightScale >= 1.25f -> "巨键防误触"
-                            prefs.keyHeightScale > 1.06f -> "超大防误触"
-                            else -> "大键标准"
+                            prefs.keyHeightScale >= 1.20f -> "超大防误触"
+                            prefs.keyHeightScale > 1.06f -> "大键舒适"
+                            else -> "标准比例"
                         }
                     }",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
@@ -509,13 +580,13 @@ fun SettingsScreen(
             Slider(
                 value = prefs.keyHeightScale,
                 onValueChange = { value -> onUpdatePrefs { it.copy(keyHeightScale = value) } },
-                valueRange = 0.85f..1.40f,
+                valueRange = 0.85f..1.30f,
                 modifier = Modifier.testTag("key_height_slider"),
             )
             val presets = listOf(
-                1.00f to "大键",
-                1.18f to "超大",
-                1.35f to "巨键",
+                1.00f to "标准",
+                1.12f to "大键",
+                1.25f to "超大",
             )
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 presets.forEachIndexed { index, (scale, label) ->

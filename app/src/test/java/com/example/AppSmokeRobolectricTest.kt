@@ -490,6 +490,144 @@ class AppSmokeRobolectricTest {
         composeRule.onNodeWithTag("key_enter").performClick()
         composeRule.waitForIdle()
     }
+
+    @Test
+    fun mixedShorthandAndFullPinyinDecodesPyzdhennany() {
+        val prefs = com.example.engine.TypingPreferences()
+        val cands = com.example.engine.SmartTypingEngine.getChineseCandidates(
+            rawBuffer = "pyzdhennany",
+            customShortcuts = emptyMap(),
+            prefs = prefs,
+        )
+        assertTrue(
+            "Expected '拼音真的很难用' in candidates, got: ${cands.take(8).map { it.text }}",
+            cands.any { it.text == "拼音真的很难用" },
+        )
+
+        val fullCands = com.example.engine.SmartTypingEngine.getChineseCandidates(
+            rawBuffer = "pinyinhenhaoyong",
+            customShortcuts = emptyMap(),
+            prefs = prefs,
+        )
+        assertEquals("拼音很好用", fullCands.first().text)
+
+        val nhm = com.example.engine.SmartTypingEngine.getChineseCandidates("nhm", emptyMap(), prefs)
+        assertEquals("你好吗", nhm.first().text)
+        val bzd = com.example.engine.SmartTypingEngine.getChineseCandidates("bzd", emptyMap(), prefs)
+        assertEquals("不知道", bzd.first().text)
+        val jtm = com.example.engine.SmartTypingEngine.getChineseCandidates("jtm", emptyMap(), prefs)
+        assertTrue("Expected '今天吗' in jtm candidates: ${jtm.take(6).map { it.text }}", jtm.any { it.text == "今天吗" })
+        val mSingle = com.example.engine.SmartTypingEngine.getChineseCandidates("m", emptyMap(), prefs)
+        assertTrue("Expected '吗' in single initial 'm' candidates: ${mSingle.take(6).map { it.text }}", mSingle.any { it.text == "吗" })
+
+        val controller = Robolectric.buildService(ZhiJianInputMethodService::class.java).create()
+        val view = controller.get().onCreateInputView()
+        val insets = androidx.core.view.WindowInsetsCompat.Builder()
+            .setInsets(
+                androidx.core.view.WindowInsetsCompat.Type.navigationBars(),
+                androidx.core.graphics.Insets.of(0, 0, 0, 96),
+            )
+            .build()
+        androidx.core.view.ViewCompat.dispatchApplyWindowInsets(view, insets)
+        assertTrue("Expected bottom padding to include navigation bar inset", view.paddingBottom >= 96)
+        controller.destroy()
+    }
+
+    @Test
+    fun bundledLexiconLoads45kEntriesAndSupportsYqAndEverydayPhrases() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val store = com.example.data.ImportedLexiconStore(app)
+        val idx = store.getSnapshot()
+        assertTrue("Expected >= 40,000 bundled entries, got ${idx.size}", idx.size >= 40_000)
+
+        val prefs = com.example.engine.TypingPreferences()
+        val yqCands = com.example.engine.SmartTypingEngine.getChineseCandidates(
+            rawBuffer = "yq",
+            customShortcuts = emptyMap(),
+            prefs = prefs,
+            importedLexicon = idx,
+        ).map { it.text }
+        assertTrue("Expected '一起' or '以前' in yq candidates: $yqCands", "一起" in yqCands || "以前" in yqCands)
+
+        val cxy = com.example.engine.SmartTypingEngine.getChineseCandidates("chengxuyuan", emptyMap(), prefs, importedLexicon = idx)
+        assertEquals("程序员", cxy.first().text)
+
+        val zfb = com.example.engine.SmartTypingEngine.getChineseCandidates("zhifubao", emptyMap(), prefs, importedLexicon = idx)
+        assertEquals("支付宝", zfb.first().text)
+
+        val hg = com.example.engine.SmartTypingEngine.getChineseCandidates("huoguo", emptyMap(), prefs, importedLexicon = idx)
+        assertEquals("火锅", hg.first().text)
+
+        val nhm = com.example.engine.SmartTypingEngine.getChineseCandidates("nhm", emptyMap(), prefs, importedLexicon = idx)
+        assertEquals("你好吗", nhm.first().text)
+
+        val bzd = com.example.engine.SmartTypingEngine.getChineseCandidates("bzd", emptyMap(), prefs, importedLexicon = idx)
+        assertEquals("不知道", bzd.first().text)
+    }
+
+    @Test
+    fun emojiKaomojiCatalogLoadsOfflineUpdatesAndInserts() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val store = com.example.data.EmojiKaomojiStore(app)
+        val snap = store.getSnapshot()
+        assertTrue("Expected >= 1,800 bundled emojis, got ${snap.meta.emojiCount}", snap.meta.emojiCount >= 1_800)
+        assertTrue("Expected >= 1,500 bundled kaomoji, got ${snap.meta.kaomojiCount}", snap.meta.kaomojiCount >= 1_500)
+        assertEquals("17.0", snap.meta.emojiVersion)
+        assertTrue(snap.emojiCategories.any { it.label == "表情" })
+        assertTrue(snap.kaomojiCategories.any { it.label == "可爱" })
+
+        // Verify remote JSON parsers filter multi-line ASCII art and track newest version
+        val sampleEmojiJson = """
+            [{"slug":"smileys_emotion","emojis":[
+              {"emoji":"😀","emoji_version":"1.0","name":"grinning"},
+              {"emoji":"🫩","emoji_version":"16.0","name":"face with bags under eyes"}
+            ]}]
+        """.trimIndent()
+        val (ver, parsedEmojis) = com.example.data.EmojiKaomojiSyncRepository.parseEmojiGroupJson(sampleEmojiJson)
+        assertEquals("16.0", ver)
+        assertEquals(2, parsedEmojis.size)
+
+        val sampleKaoJson = """
+            [
+              {"text":"(≧▽≦)","categories":["ureshii"]},
+              {"text":"line1\nline2","categories":["aa"]},
+              {"text":"(≧▽≦)","categories":["ureshii"]},
+              {"text":"(=•ω•=)","categories":["animal"]}
+            ]
+        """.trimIndent()
+        val parsedKao = com.example.data.EmojiKaomojiSyncRepository.parseKaomojiJson(sampleKaoJson)
+        assertEquals(2, parsedKao.size)
+
+        // Verify remote update persists & suppresses redundant auto-update check
+        val now = System.currentTimeMillis()
+        store.applyRemoteUpdate(parsedEmojis, ver, parsedKao, "jsDelivr CDN", updatedAtMillis = now)
+        val reloaded = com.example.data.EmojiKaomojiStore(app)
+        assertEquals("16.0", reloaded.getSnapshot().meta.emojiVersion)
+        assertEquals(2, reloaded.getSnapshot().meta.emojiCount)
+        assertEquals(2, reloaded.getSnapshot().meta.kaomojiCount)
+        assertFalse(reloaded.shouldAutoUpdateNow(now + 1000L))
+        assertTrue(reloaded.shouldAutoUpdateNow(now + com.example.data.EmojiKaomojiStore.AUTO_UPDATE_INTERVAL_MS + 1000L))
+
+        // Verify auto-update toggle persists
+        reloaded.setAutoUpdateEnabled(false)
+        assertFalse(reloaded.shouldAutoUpdateNow(now + com.example.data.EmojiKaomojiStore.AUTO_UPDATE_INTERVAL_MS + 1000L))
+        reloaded.setAutoUpdateEnabled(true)
+
+        // Clean up test cache files so other runs use bundled assets
+        java.io.File(app.filesDir, "zhijian_emoji_cache.tsv").delete()
+        java.io.File(app.filesDir, "zhijian_kaomoji_cache.tsv").delete()
+
+        // Verify live MainActivity toolbar opens emoji/kaomoji panel & switches tabs
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("toolbar_emoji").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("emoji_kaomoji_panel").assertExists()
+        composeRule.onNodeWithTag("emoji_grid").assertExists()
+        composeRule.onNodeWithTag("emoji_tab_kaomoji").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("kaomoji_grid").assertExists()
+        composeRule.onNodeWithTag("emoji_back_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("key_q").assertExists()
+    }
 }
-
-

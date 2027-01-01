@@ -140,7 +140,7 @@ class PrefsManager(context: Context) {
         hapticFeedback = prefs.getBoolean(KEY_HAPTIC, true),
         keyPopup = prefs.getBoolean(KEY_KEY_POPUP, true),
         showNumberRow = prefs.getBoolean(KEY_NUMBER_ROW, false),
-        keyHeightScale = prefs.getFloat(KEY_HEIGHT_SCALE, 1.0f).coerceIn(0.85f, 1.40f),
+        keyHeightScale = prefs.getFloat(KEY_HEIGHT_SCALE, 1.0f).coerceIn(0.85f, 1.30f),
     )
 
     fun updateTypingPrefs(transform: (TypingPreferences) -> TypingPreferences) {

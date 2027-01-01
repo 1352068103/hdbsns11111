@@ -47,5 +47,7 @@
     <string name="cd_arrow_down">光标下移</string>
     <string name="cd_arrow_left">光标左移</string>
     <string name="cd_arrow_right">光标右移</string>
+    <string name="cd_emoji_panel">表情与颜文字</string>
+    <string name="cd_update_emoji">检查更新表情与颜文字</string>
 </resources>
 

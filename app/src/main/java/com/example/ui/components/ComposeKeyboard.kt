@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import com.example.R
 import com.example.data.ClipboardEntry
+import com.example.data.EmojiKaomojiSnapshot
 import com.example.engine.CandidateItem
 import com.example.engine.KeySwipeSymbols
 import com.example.engine.TypingPreferences
@@ -109,6 +110,12 @@ fun TactileComposeKeyboard(
     onSelectAll: () -> Unit = {},
     onCopy: () -> Unit = {},
     onCut: () -> Unit = {},
+    emojiKaomojiSnapshot: EmojiKaomojiSnapshot = EmojiKaomojiSnapshot(),
+    isEmojiUpdating: Boolean = false,
+    onOpenEmoji: () -> Unit = {},
+    onInsertEmoji: (String) -> Unit = {},
+    onInsertKaomoji: (String) -> Unit = {},
+    onCheckEmojiUpdate: () -> Unit = {},
     maxKeyboardHeight: Dp? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -118,17 +125,17 @@ fun TactileComposeKeyboard(
     val toolbarHeight = if (isCompactHeight) 32.dp else 38.dp
     val candidateHeight = if (isCompactHeight) 34.dp else 46.dp
     val trayVertPad = if (isCompactHeight) 3.dp else 5.dp
-    val rowGap = if (isCompactHeight) 3.dp else 5.dp
+    val rowGap = if (isCompactHeight) 3.dp else 6.dp
     val rowCount = if (layoutMode == KeyboardLayoutMode.QWERTY && prefs.showNumberRow) 5 else 4
-    val desiredBaseKeyHeight = (68f * prefs.keyHeightScale).dp
+    val desiredBaseKeyHeight = (50f * prefs.keyHeightScale).dp
     val budgetPerRow = if (maxKeyboardHeight != null) {
         val chrome = (trayVertPad * 2) + toolbarHeight + candidateHeight + 3.dp + (rowGap * (rowCount - 1))
         ((maxKeyboardHeight - chrome) / rowCount).coerceAtLeast(32.dp)
     } else {
-        desiredBaseKeyHeight + 6.dp
+        desiredBaseKeyHeight + 3.dp
     }
     val keyHeight: Dp = minOf(desiredBaseKeyHeight, budgetPerRow)
-    val letterExtra: Dp = (budgetPerRow - keyHeight).coerceIn(0.dp, 6.dp)
+    val letterExtra: Dp = if (isCompactHeight) 0.dp else (budgetPerRow - keyHeight).coerceIn(0.dp, 3.dp)
     val allowCompactFloor = maxKeyboardHeight != null && budgetPerRow < 48.dp
 
     fun tapHaptic() {
@@ -189,6 +196,10 @@ fun TactileComposeKeyboard(
                 KeyboardQuickToolStrip(
                     layoutMode = layoutMode,
                     isSelectMode = isSelectMode,
+                    onOpenEmoji = {
+                        tapHaptic()
+                        onOpenEmoji()
+                    },
                     onOpenClipboard = {
                         tapHaptic()
                         onOpenClipboard()
@@ -275,7 +286,33 @@ fun TactileComposeKeyboard(
 
         Spacer(modifier = Modifier.height(3.dp))
 
-        if (layoutMode == KeyboardLayoutMode.CLIPBOARD) {
+        if (layoutMode == KeyboardLayoutMode.EMOJI) {
+            EmojiKaomojiPanel(
+                snapshot = emojiKaomojiSnapshot,
+                panelHeight = (keyHeight * 4f) + (rowGap * 3f),
+                isUpdating = isEmojiUpdating,
+                onInsertEmoji = {
+                    tapHaptic()
+                    onInsertEmoji(it)
+                },
+                onInsertKaomoji = {
+                    tapHaptic()
+                    onInsertKaomoji(it)
+                },
+                onBackspace = {
+                    tapHaptic()
+                    onBackspace()
+                },
+                onCheckUpdate = {
+                    tapHaptic()
+                    onCheckEmojiUpdate()
+                },
+                onBackToKeyboard = {
+                    tapHaptic()
+                    onBackToKeyboard()
+                },
+            )
+        } else if (layoutMode == KeyboardLayoutMode.CLIPBOARD) {
             ClipboardHistoryPanel(
                 entries = clipboardEntries,
                 panelHeight = (keyHeight * 4f) + (rowGap * 3f),
@@ -425,6 +462,7 @@ fun TactileComposeKeyboard(
 
                 KeyboardLayoutMode.CLIPBOARD,
                 KeyboardLayoutMode.EDIT_CURSOR,
+                KeyboardLayoutMode.EMOJI,
                 -> Unit
             }
 
@@ -432,22 +470,23 @@ fun TactileComposeKeyboard(
 
             // Bottom control row with wider, easier-to-hit buttons (no unused 9-key button)
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(1.5.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val bottomRowHeight = (keyHeight - 2.dp).coerceAtLeast(if (allowCompactFloor) 32.dp else 48.dp)
                 MechanicalKey(
                     label = if (layoutMode == KeyboardLayoutMode.SYMBOLS) "返回" else "123",
-                    height = keyHeight,
+                    height = bottomRowHeight,
                     allowCompactFloor = allowCompactFloor,
                     isFunction = true,
-                    textSizeSp = 15.5f,
+                    textSizeSp = 14f,
                     onClick = {
                         tapHaptic()
                         onToggleSymbols()
                     },
                     modifier = Modifier
-                        .weight(1.38f)
+                        .weight(1.22f)
                         .testTag("key_symbols"),
                     contentDesc = stringResource(R.string.cd_switch_symbol),
                 )
@@ -455,34 +494,34 @@ fun TactileComposeKeyboard(
                 if (layoutMode == KeyboardLayoutMode.SYMBOLS) {
                     MechanicalKey(
                         label = "123",
-                        height = keyHeight,
+                        height = bottomRowHeight,
                         allowCompactFloor = allowCompactFloor,
                         isFunction = true,
-                        textSizeSp = 15.5f,
+                        textSizeSp = 14f,
                         labelColor = MaterialTheme.colorScheme.primary,
                         onClick = {
                             tapHaptic()
                             showMoreSymbols = false
                         },
                         modifier = Modifier
-                            .weight(1.38f)
+                            .weight(1.12f)
                             .testTag("key_back_to_numpad"),
                         contentDesc = "九宫格数字键盘",
                     )
                 } else {
                     MechanicalKey(
-                        label = if (isChinese) "中/英" else "EN/中",
-                        height = keyHeight,
+                        label = if (isChinese) "中" else "EN",
+                        height = bottomRowHeight,
                         allowCompactFloor = allowCompactFloor,
                         isFunction = true,
-                        textSizeSp = 15f,
+                        textSizeSp = 14.5f,
                         labelColor = MaterialTheme.colorScheme.primary,
                         onClick = {
                             tapHaptic()
                             onToggleLanguage()
                         },
                         modifier = Modifier
-                            .weight(1.38f)
+                            .weight(1.12f)
                             .testTag("key_lang_toggle"),
                         contentDesc = stringResource(R.string.cd_switch_lang),
                     )
@@ -491,14 +530,14 @@ fun TactileComposeKeyboard(
                 MechanicalKey(
                     label = if (isChinese) "智键拼音" else "English",
                     subIcon = Icons.Filled.SpaceBar,
-                    height = keyHeight,
+                    height = bottomRowHeight,
                     allowCompactFloor = allowCompactFloor,
                     onClick = {
                         tapHaptic()
                         onSpace()
                     },
                     modifier = Modifier
-                        .weight(3.9f)
+                        .weight(4.20f)
                         .testTag("key_space"),
                     contentDesc = stringResource(R.string.cd_space),
                 )
@@ -508,10 +547,10 @@ fun TactileComposeKeyboard(
                 MechanicalKey(
                     label = commaChar,
                     swipeHint = periodChar,
-                    height = keyHeight,
+                    height = bottomRowHeight,
                     allowCompactFloor = allowCompactFloor,
                     isFunction = true,
-                    textSizeSp = 20f,
+                    textSizeSp = 18f,
                     onClick = {
                         tapHaptic()
                         onKeyPress(commaChar)
@@ -521,14 +560,14 @@ fun TactileComposeKeyboard(
                         onKeyPress(periodChar)
                     },
                     modifier = Modifier
-                        .weight(1.15f)
+                        .weight(1.0f)
                         .testTag("key_comma"),
                 )
 
                 MechanicalKey(
                     label = "",
                     icon = Icons.AutoMirrored.Filled.KeyboardReturn,
-                    height = keyHeight,
+                    height = bottomRowHeight,
                     allowCompactFloor = allowCompactFloor,
                     isAccent = true,
                     onClick = {
@@ -536,7 +575,7 @@ fun TactileComposeKeyboard(
                         onEnter()
                     },
                     modifier = Modifier
-                        .weight(1.65f)
+                        .weight(1.46f)
                         .testTag("key_enter"),
                     contentDesc = stringResource(R.string.cd_enter),
                 )
@@ -657,8 +696,8 @@ private fun QwertyKeysSection(
             val isLetterRow = keys.firstOrNull()?.firstOrNull()?.isLetter() == true
             val rowHeight = if (isLetterRow) letterKeyHeight else keyHeight
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(1.5.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (rowIdx == rows.lastIndex) {
@@ -671,14 +710,14 @@ private fun QwertyKeysSection(
                         isAccent = isShiftOn,
                         onClick = onToggleShift,
                         modifier = Modifier
-                            .weight(1.14f)
+                            .weight(1.28f)
                             .testTag("key_shift"),
                         contentDesc = stringResource(R.string.cd_shift),
                     )
                 }
 
                 if (keys.size == 9) {
-                    Spacer(modifier = Modifier.weight(0.04f))
+                    Spacer(modifier = Modifier.weight(0.35f))
                 }
 
                 keys.forEach { key ->
@@ -692,7 +731,7 @@ private fun QwertyKeysSection(
                         swipeHint = swipeSym,
                         height = rowHeight,
                         allowCompactFloor = allowCompactFloor,
-                        textSizeSp = if (isLetter) 26f else 20f,
+                        textSizeSp = if (isLetter) 22f else 18f,
                         showPopup = prefs.keyPopup,
                         onClick = { onKeyPress(display) },
                         onSwipeUp = swipeSym?.let { sym -> { onKeyPress(sym) } },
@@ -703,7 +742,7 @@ private fun QwertyKeysSection(
                 }
 
                 if (keys.size == 9) {
-                    Spacer(modifier = Modifier.weight(0.04f))
+                    Spacer(modifier = Modifier.weight(0.35f))
                 }
 
                 if (rowIdx == rows.lastIndex) {
@@ -716,7 +755,7 @@ private fun QwertyKeysSection(
                         repeatOnHold = true,
                         onClick = onBackspace,
                         modifier = Modifier
-                            .weight(1.14f)
+                            .weight(1.28f)
                             .testTag("key_backspace"),
                         contentDesc = stringResource(R.string.cd_backspace),
                     )
@@ -1177,7 +1216,7 @@ private fun MechanicalKey(
                         Text(
                             text = swipeHint,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = ((if (swipeHint.length >= 2) 9.5f else 10.5f) * fontScale).sp,
+                                fontSize = ((if (swipeHint.length >= 2) 8f else 9f) * fontScale).sp,
                                 fontWeight = FontWeight.Medium,
                             ),
                             color = kb.keySubText,
@@ -1185,7 +1224,7 @@ private fun MechanicalKey(
                             softWrap = false,
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = if (isCompactKey) 1.dp else 2.dp, end = 3.dp),
+                                .padding(top = if (isCompactKey) 1.dp else 2.dp, end = 2.5.dp),
                         )
                     }
                     Text(
@@ -1198,7 +1237,7 @@ private fun MechanicalKey(
                         maxLines = 1,
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .padding(top = if (isCompactKey) 2.dp else 4.dp),
+                            .padding(top = if (isCompactKey) 2.dp else 5.dp),
                     )
                 }
 

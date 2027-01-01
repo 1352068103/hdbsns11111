@@ -25,7 +25,7 @@ data class TypingPreferences(
     val hapticFeedback: Boolean = true,
     val keyPopup: Boolean = true,
     val showNumberRow: Boolean = false,
-    val keyHeightScale: Float = 1.0f, // 0.85f..1.40f (base 68dp, letter 74dp)
+    val keyHeightScale: Float = 1.0f, // 0.85f..1.30f (base 50dp, letter 53dp)
 )
 
 /**
@@ -39,6 +39,28 @@ data class TypingPreferences(
 object SmartTypingEngine {
 
     private val allSyllables: Set<String> by lazy { FullPinyinSyllables.map.keys }
+
+    /**
+     * Maps "<firstFullSyllable><secondSyllableInitial>" -> matching 2+ char phrase words
+     * (e.g. "nany" -> ["难用"], "haoy" -> ["好用"], "henn" -> ["很难"]) for natural mixed typing.
+     */
+    private val phraseBySyllablePlusInitial: Map<String, List<String>> by lazy {
+        val map = linkedMapOf<String, MutableList<String>>()
+        for ((py, words) in PinyinLexicon.phraseMap) {
+            val primaryWord = words.firstOrNull() ?: continue
+            if (primaryWord.length != 2) continue
+            val firstMatch = FullPinyinSyllables.allSyllablesSorted.firstOrNull { py.startsWith(it) }
+                ?: continue
+            val rest = py.substring(firstMatch.length)
+            if (rest.length < 2 || !FullPinyinSyllables.map.containsKey(rest)) continue
+            val mixedKey = firstMatch + rest[0]
+            val list = map.getOrPut(mixedKey) { mutableListOf() }
+            for (w in words) {
+                if (w.length == 2 && w !in list) list.add(w)
+            }
+        }
+        map.mapValues { (_, v) -> v.toList() }
+    }
 
     private fun normalizeFuzzy(s: String): String {
         return s.lowercase()
@@ -280,12 +302,13 @@ object SmartTypingEngine {
         // Imported lexicon shorthand initials ("打首字母秒出") & learned UserDB multi-char phrase initials
         if (importedShorthand.isNotEmpty()) {
             importedShorthand.take(8).forEachIndexed { idx, imp ->
+                val isBundled = imp.sourceTag.startsWith("内置")
                 addCandidate(
                     CandidateItem(
                         text = imp.word,
                         matchedInput = imp.pinyin,
-                        fixHint = imp.sourceTag,
-                        score = 0.16f + idx * 0.04f,
+                        fixHint = if (isBundled) "简拼" else imp.sourceTag,
+                        score = (if (isBundled) 0.32f else 0.16f) + idx * 0.04f,
                     ),
                 )
             }
@@ -328,18 +351,75 @@ object SmartTypingEngine {
                 importedShorthand.isNotEmpty()
             )
 
-        // 4. Full DP Pinyin segmentation + partial prefix words + first-syllable step-by-step characters
+        // 4. Full DP Pinyin segmentation + partial prefix words + mixed shorthand fallback
         if (hasValidSegmentation) {
             emitDpCandidates(raw, dp, fullPaths, baseOffset = 0.08f, importedLexicon = importedLexicon, addCandidate = ::addCandidate)
-        } else if (isPartialValidPinyin) {
-            emitPartialPrefixCandidates(raw, dp, partialReachEnd, importedLexicon = importedLexicon, addCandidate = ::addCandidate)
+        } else {
+            if (!raw.contains('\'') && raw.length >= 3) {
+                val mixedPaths = computeMixedDpPaths(raw, importedLexicon)
+                val mixedBaseScore = if (raw.length >= 7) 0.18f else 1.45f
+                mixedPaths.forEachIndexed { pathIdx, path ->
+                    val rendered = renderPathText(path.tokens)
+                    if (rendered.isNotEmpty()) {
+                        addCandidate(
+                            CandidateItem(
+                                text = rendered,
+                                matchedInput = path.displayPinyin,
+                                isAutoFixed = false,
+                                fixHint = "混拼",
+                                score = mixedBaseScore + pathIdx * 0.14f,
+                                consumedLength = 0,
+                            ),
+                        )
+                    }
+                }
+            }
+            // Single Mandarin initial fallback (e.g. "m" -> "吗/没/嘛/们", "n" -> "你/那/能/呢")
+            if (raw.length == 1 && !raw.contains('\'') && raw[0] in PinyinLexicon.singleInitialChars) {
+                PinyinLexicon.singleInitialChars[raw[0]].orEmpty().forEachIndexed { idx, ch ->
+                    addCandidate(
+                        CandidateItem(
+                            text = ch,
+                            matchedInput = raw,
+                            isAutoFixed = false,
+                            fixHint = "声母",
+                            score = 0.72f + idx * 0.04f,
+                        ),
+                    )
+                }
+            }
+
+            if (isPartialValidPinyin) {
+                emitPartialPrefixCandidates(raw, dp, partialReachEnd, importedLexicon = importedLexicon, addCandidate = ::addCandidate)
+            }
+
+            // Step-by-step partial shorthand prefix (e.g. "nhm" -> "你好" consumes 2 so "m" stays for "吗")
+            if (!raw.contains('\'') && raw.length >= 3 && !hasShorthandMatch && !isValidLexiconPrefix) {
+                for (end in (raw.length - 1) downTo 2) {
+                    val head = raw.substring(0, end)
+                    val headWords = PinyinLexicon.initialsMap[head] ?: continue
+                    headWords.take(2).forEachIndexed { idx, w ->
+                        addCandidate(
+                            CandidateItem(
+                                text = w,
+                                matchedInput = head,
+                                isAutoFixed = false,
+                                fixHint = "简拼",
+                                score = 1.55f + (raw.length - end) * 0.08f + idx * 0.05f,
+                                consumedLength = end,
+                            ),
+                        )
+                    }
+                    break
+                }
+            }
         }
 
         // 5. Shorthand initials, lexicon prefix completions, fuzzy Pinyin, and real typo recovery
         for (entry in PinyinLexicon.entries) {
             val py = entry.pinyin
 
-            // Shorthand initials (e.g. "xm" -> "小猫", "jt" -> "今天", "srf" -> "输入法")
+            // Shorthand initials (e.g. "xm" -> "小猫", "jt" -> "今天", "nhm" -> "你好吗", "srf" -> "输入法")
             if (!raw.contains('\'') && raw.length >= 2 && entry.initials == raw) {
                 entry.words.take(2).forEachIndexed { idx, w ->
                     addCandidate(
@@ -886,6 +966,144 @@ object SmartTypingEngine {
             dp[n].sortBy { it.cost }
         }
         return dp
+    }
+
+    /**
+     * Secondary DP pass allowing mixed full pinyin + phrase initials + syllable+initial prefixes
+     * (e.g. "pyzdhennany" -> "py"+"zd"+"hen"+"nany" -> "拼音真的很难用").
+     */
+    private fun computeMixedDpPaths(
+        raw: String,
+        importedLexicon: ImportedLexiconIndex = ImportedLexiconIndex.EMPTY,
+    ): List<DpPath> {
+        val n = raw.length
+        val dp = Array(n + 1) { mutableListOf<DpPath>() }
+        dp[0].add(DpPath(emptyList(), 0f))
+        val maxBeam = 8
+
+        for (i in 0 until n) {
+            if (dp[i].isEmpty()) continue
+            if (dp[i].size > maxBeam) {
+                val best = dp[i]
+                    .sortedBy { it.cost }
+                    .distinctBy { it.displayPinyin }
+                    .take(maxBeam)
+                dp[i].clear()
+                dp[i].addAll(best)
+            }
+
+            val maxEnd = minOf(n, i + 16)
+            for (j in (i + 1)..maxEnd) {
+                val slice = raw.substring(i, j)
+
+                // Full multi-char phrase
+                val phrases = PinyinLexicon.phraseMap[slice]?.filter { it.length >= 2 }
+                if (!phrases.isNullOrEmpty()) {
+                    val token = SegmentToken(
+                        pinyin = slice,
+                        words = phrases,
+                        start = i,
+                        end = j,
+                        isPhrase = true,
+                        cost = 0.85f + phrases.first().length * 0.20f,
+                    )
+                    for (path in dp[i]) {
+                        dp[j].add(DpPath(path.tokens + token, path.cost + token.cost))
+                    }
+                }
+
+                // Full single syllable (skip isolated 'n' inside longer tokens)
+                val syllableChars = if (slice == "n" && n > 1) null else FullPinyinSyllables.map[slice]
+                if (!syllableChars.isNullOrEmpty()) {
+                    val extraPenalty = if (slice.length == 1) 0.45f else 0f
+                    val token = SegmentToken(
+                        pinyin = slice,
+                        words = syllableChars,
+                        start = i,
+                        end = j,
+                        isPhrase = false,
+                        cost = 2.10f + extraPenalty,
+                    )
+                    for (path in dp[i]) {
+                        dp[j].add(DpPath(path.tokens + token, path.cost + token.cost))
+                    }
+                }
+
+                // Syllable + next-syllable initial (e.g. "nany" -> "难用", "henn" -> "很难")
+                if (slice.length in 2..7) {
+                    val mixedWords = phraseBySyllablePlusInitial[slice]
+                    if (!mixedWords.isNullOrEmpty()) {
+                        val token = SegmentToken(
+                            pinyin = slice,
+                            words = mixedWords,
+                            start = i,
+                            end = j,
+                            isPhrase = true,
+                            cost = 1.65f,
+                        )
+                        for (path in dp[i]) {
+                            dp[j].add(DpPath(path.tokens + token, path.cost + token.cost))
+                        }
+                    }
+                }
+
+                // Multi-letter phrase initials (e.g. "py" -> "拼音", "zd" -> "真的", "srf" -> "输入法")
+                if (slice.length in 2..5) {
+                    val initWords = PinyinLexicon.initialsMap[slice]
+                    if (!initWords.isNullOrEmpty()) {
+                        val token = SegmentToken(
+                            pinyin = slice,
+                            words = initWords,
+                            start = i,
+                            end = j,
+                            isPhrase = true,
+                            cost = 2.55f + (slice.length - 2) * 0.15f,
+                        )
+                        for (path in dp[i]) {
+                            dp[j].add(DpPath(path.tokens + token, path.cost + token.cost))
+                        }
+                    }
+                    val impInit = if (importedLexicon.size > 0) importedLexicon.byInitials[slice] else null
+                    if (!impInit.isNullOrEmpty()) {
+                        val token = SegmentToken(
+                            pinyin = slice,
+                            words = impInit.map { it.word },
+                            start = i,
+                            end = j,
+                            isPhrase = true,
+                            cost = 2.65f + (slice.length - 2) * 0.15f,
+                        )
+                        for (path in dp[i]) {
+                            dp[j].add(DpPath(path.tokens + token, path.cost + token.cost))
+                        }
+                    }
+                }
+
+                // Single-letter initial fallback (e.g. trailing "m" -> "吗" in "jtm" or "nhm")
+                if (slice.length == 1 && slice[0] in PinyinLexicon.singleInitialChars && j == n) {
+                    val chars = PinyinLexicon.singleInitialChars[slice[0]].orEmpty()
+                    if (chars.isNotEmpty()) {
+                        val token = SegmentToken(
+                            pinyin = slice,
+                            words = chars,
+                            start = i,
+                            end = j,
+                            isPhrase = false,
+                            cost = 3.25f,
+                        )
+                        for (path in dp[i]) {
+                            dp[j].add(DpPath(path.tokens + token, path.cost + token.cost))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Only return paths that actually mixed at least one shorthand token or full match
+        return dp[n]
+            .sortedBy { it.cost }
+            .distinctBy { renderPathText(it.tokens) }
+            .take(5)
     }
 
     /**
