@@ -264,7 +264,7 @@ object SmartTypingEngine {
                     )
                 }
             }
-            return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = true, maxResults = if (isSingleInitialLookup || raw.contains('\'')) maxOf(maxResults, 240) else maxResults)
+            return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = true, maxResults = if (isSingleInitialLookup || raw.contains('\'')) maxOf(maxResults, if (raw.contains('\'')) 480 else 240) else maxResults)
         }
 
         val dp = computeDpPaths(raw, importedLexicon)
@@ -382,18 +382,39 @@ object SmartTypingEngine {
             // which must still expose the c-initial character candidates.
             completedInitials.forEachIndexed { index, chunk ->
                 val chunkConsumedLength = completedInitials.take(index + 1).sumOf { it.length } + index
+                val segmentInput = raw.substring(0, chunkConsumedLength)
                 PinyinLexicon.singleInitialChars[chunk[0]].orEmpty()
                     .forEachIndexed { charIndex, character ->
                         addCandidate(
                             CandidateItem(
                                 text = character,
-                                matchedInput = raw.substring(0, chunkConsumedLength),
+                                matchedInput = segmentInput,
                                 fixHint = "分词声母",
                                 score = 0.34f + index * 0.08f + charIndex * 0.012f,
                                 consumedLength = chunkConsumedLength,
                             ),
                         )
                     }
+
+                // Mirror one-key initial lookup: discover all first characters
+                // from the full lexicon, not only the ten starter characters.
+                var expandedIndex = 0
+                for (entry in PinyinLexicon.entries) {
+                    if (!entry.pinyin.startsWith(chunk[0])) continue
+                    for (word in entry.words) {
+                        val firstChar = word.firstOrNull() ?: continue
+                        if (firstChar !in '\u4e00'..'\u9fff') continue
+                        addCandidate(
+                            CandidateItem(
+                                text = firstChar.toString(),
+                                matchedInput = segmentInput,
+                                fixHint = "分词声母",
+                                score = 0.65f + index * 0.08f + expandedIndex++ * 0.0005f,
+                                consumedLength = chunkConsumedLength,
+                            ),
+                        )
+                    }
+                }
             }
         }
 
