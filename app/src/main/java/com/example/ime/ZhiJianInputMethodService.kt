@@ -91,13 +91,8 @@ class ZhiJianInputMethodService : InputMethodService() {
     private var isT9Mode = false
     private var isShiftOn = false
     private var isSymbolMode = false
-    private var showMoreSymbols = false
-    private var selectedSymbolCategory = 0
     private var isClipboardMode = false
     private var isEmojiMode = false
-    private var emojiTabIsKaomoji = false
-    private var emojiCatIndex = 0
-    private var kaomojiCatIndex = 0
     private var isEmojiUpdating = false
     private var emojiUpdateAttemptedInSession = false
     private var isEditCursorMode = false
@@ -218,7 +213,6 @@ class ZhiJianInputMethodService : InputMethodService() {
 
         if (!restarting || numericField || latinVariation) {
             isSymbolMode = numericField
-            showMoreSymbols = false
         }
 
         if (isDirectLatinField) {
