@@ -346,6 +346,27 @@ object SmartTypingEngine {
         }
 
         val compactRaw = raw.replace("'", "")
+
+        // Explicitly segmented initials (for example n'h'm) must still use the
+        // shorthand dictionary. Apostrophes are boundaries, not a reason to
+        // disable initial matching.
+        if (raw.contains('\'')) {
+            val chunks = raw.split('\'')
+            if (chunks.isNotEmpty() && chunks.all { it.length == 1 && it[0] in 'a'..'z' }) {
+                PinyinLexicon.initialsMap[compactRaw].orEmpty().take(24)
+                    .forEachIndexed { idx, word ->
+                        addCandidate(
+                            CandidateItem(
+                                text = word,
+                                matchedInput = raw,
+                                fixHint = "分词简拼",
+                                score = 0.12f + idx * 0.025f,
+                            ),
+                        )
+                    }
+            }
+        }
+
         val normalizedRawFuzzy = if (prefs.fuzzyPinyin) normalizeFuzzy(compactRaw) else compactRaw
         val importedShorthand = if (!raw.contains('\'') && compactRaw.length >= 2) {
             importedLexicon.byInitials[compactRaw].orEmpty()
