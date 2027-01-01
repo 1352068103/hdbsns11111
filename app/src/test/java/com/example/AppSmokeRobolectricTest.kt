@@ -106,6 +106,30 @@ class AppSmokeRobolectricTest {
     }
 
     @Test
+    fun pinWordBreaksExistingTiesAndSuppressionSyncsAcrossInstances() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val writer = WordFrequencyStore(app)
+        writer.clearAll()
+        writer.recordSelection(listOf("ceshi"), "测试")
+        writer.recordSelection(listOf("ceshi"), "测验")
+
+        val ime = WordFrequencyStore(app)
+        ime.pinWord(listOf("ceshi"), "测验")
+        val afterPin = WordFrequencyStore(app).getSnapshot()["ceshi"].orEmpty()
+        assertTrue(afterPin.getValue("测验").count > afterPin.getValue("测试").count)
+
+        ime.suppressWord(listOf("ceshi"), "测试")
+        val afterSuppress = WordFrequencyStore(app).getSnapshot()["ceshi"].orEmpty()
+        assertEquals(WordFreqEntry.SUPPRESSED_COUNT, afterSuppress.getValue("测试").count)
+
+        writer.removeEntry("ceshi", "测试")
+        val afterRemove = WordFrequencyStore(app).getSnapshot()["ceshi"].orEmpty()
+        assertFalse(afterRemove.containsKey("测试"))
+        assertTrue(afterRemove.containsKey("测验"))
+        writer.clearAll()
+    }
+
+    @Test
     fun novelStoreTracksExternalSyncVersionOnlyOnExternalOrChapterOps() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val store = NovelPrefsStore(app)
