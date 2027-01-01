@@ -131,6 +131,29 @@ class AppSmokeRobolectricTest {
     }
 
     @Test
+    fun apostrophePhraseFrequencyKeysStayConsistentAcrossPinAndSuppress() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val store = WordFrequencyStore(app)
+        store.clearAll()
+
+        store.recordSelection(listOf("xi'an"), "西安")
+        store.pinWord(listOf("xi'an"), "西安")
+        assertTrue((store.getSnapshot()["xi'an"]?.get("西安")?.count ?: 0) >= 2)
+        assertFalse(store.getSnapshot().containsKey("xian"))
+
+        store.suppressWord(listOf("xi'an"), "西安")
+        assertEquals(
+            WordFreqEntry.SUPPRESSED_COUNT,
+            store.getSnapshot()["xi'an"]?.get("西安")?.count,
+        )
+        assertFalse(store.getSnapshot().containsKey("xian"))
+
+        store.removeEntry("xi'an", "西安")
+        assertFalse(store.getSnapshot().containsKey("xi'an"))
+        store.clearAll()
+    }
+
+    @Test
     fun novelStoreTracksExternalSyncVersionOnlyOnExternalOrChapterOps() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val store = NovelPrefsStore(app)
