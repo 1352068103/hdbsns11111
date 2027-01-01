@@ -14,11 +14,14 @@
 
 ## 最新代码状态
 
-- 分支最新 SHA：`9ad46526779e7b64ef0d4219e1f9bd71b26aa062`
-- 最近一次可见 Actions run：#53188184719，对应 SHA `9ad46526779e7b64ef0d4219e1f9bd71b26aa062`，当时 pending/queued。接手时重新查询状态。
-- 较早的 run #53188146767 对应 SHA `44d4ee2e215eb3060dfef3ea6590fd4a03d8e56d`，在新提交到达后被取消，不代表最新代码通过。
-- 早期提交 `196f26a2c3f22c31abb9228d8abb01d2c6066bad` 的 CI 失败原因已查明：`RimeDictParser.kt` 仍引用被删除的 `charToPrimaryPinyin`。已修复并在后续提交中替换成安全的词级拼音逻辑。不要把早期失败误报为最新代码状态。
-- 之前按键改造 SHA `0a0e0917414f100c04e4fdb41794d869a95fa162` 的 Run #107（`53187078680`）成功，包含测试、lint、Release APK 和 artifact 上传。它早于词库新改动，不能作为当前词库代码的验证。
+- 最近一次完整 CI 全绿的提交：`072f1190d11803900cf9f5c4ecef54fad19882e8`。
+- Actions Run #53189757789 全部成功：unit tests、Android lint、签名 Release APK、APK artifact 上传均通过。
+- 随后新增词频跨实例同步修复与回归测试，最新提交需重新查询分支 SHA 和 Actions，**这些新提交尚未经过 CI 验证**。
+- 词频修复提交：
+  - `9d428013c5ea83b902d2cc441401b90eed721704`: 使用进程级共享锁，并在写入前刷新 SharedPreferences 最新状态。
+  - `8f10d8c7476c154daca85180acace460754078d4`: 补齐置顶和屏蔽操作的写前刷新。
+  - `cd9ebce86cde96f45c659460137d44d5784ba915`: 增加两个独立 WordFrequencyStore 实例交错写入的 Robolectric 回归测试。
+- 当前需重点检查上述同步逻辑及新测试在 CI 中是否通过。
 
 ## 系统输入法方向
 
@@ -52,6 +55,16 @@
 - 已增加测试：常见多音词读音、单字安全导入、未知歧义拒绝、重庆/银行/旅行/厦门的简拼生成。
 - 早期误引用 `charToPrimaryPinyin` 的编译问题已修复，后续必须以最新 CI 确认。
 - 当前词级映射是第一批规则，不是完整汉语词库。下一阶段要继续做更系统的词库数据、词频、分词和候选排序，不能把这批手写规则说成完整词库。
+
+## 最近一轮词频同步修复
+
+文件：`app/src/main/java/com/example/data/WordFrequencyStore.kt`
+
+- 发现 Main app 与系统 IME 可能各自持有独立的 WordFrequencyStore 实例。
+- 原实现每个实例有自己的锁和内存快照。两个实例交错写入时，后写入的实例可能基于旧快照序列化整张表，覆盖另一个实例刚记录的学习数据。
+- 已改为进程级共享锁，并在 recordSelection、pinWord、suppressWord、removeEntry 写入前读取最新 SharedPreferences 状态，再执行变更。
+- 新增 Robolectric 测试：两个独立实例交错记录不同词条，并由第三个实例验证两边记录都保留，且同一词条累计次数正确。
+- **注意：该修复刚提交，尚未通过 CI。** 先检查最新 workflow，再继续优化。不要宣称修复已验证。
 
 ## 下一步
 
