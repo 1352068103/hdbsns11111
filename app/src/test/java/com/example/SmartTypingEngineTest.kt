@@ -486,6 +486,10 @@ class SmartTypingEngineTest {
         assertTrue("Segmented initials should expose selectable Chinese characters", candidates.any {
             it.text.any { ch -> ch in '\u4e00'..'\u9fff' } && it.consumedLength in setOf(1, 3)
         })
+        val remaining = SmartTypingEngine.getChineseCandidates("c'mmm", emptyMap(), prefs)
+        assertTrue("The next initial should remain selectable after committing the first segment", remaining.any {
+            it.text.any { ch -> ch in '\u4e00'..'\u9fff' } && it.consumedLength == 1
+        })
     }
 
     @Test
