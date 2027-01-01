@@ -296,6 +296,8 @@ class SmartTypingEngineTest {
         val parsed = com.example.engine.RimeDictParser.parse(sampleRimeAndTxt, sourceTag = "测试词库")
         assertEquals(4, parsed.size)
         val index = com.example.engine.ImportedLexiconIndex.fromEntries(parsed)
+        assertEquals("你好世界", index.findPinyinPrefix("nihao").first().word)
+        assertTrue(index.findPinyinPrefix("nihaoshijie").isEmpty())
 
         // Full pinyin lookup
         val fullPy = SmartTypingEngine.getChineseCandidates(
