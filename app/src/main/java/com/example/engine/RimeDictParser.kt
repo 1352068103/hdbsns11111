@@ -432,7 +432,7 @@ object RimeDictParser {
 
         // Format C: Single-column Chinese word list (auto-annotate Pinyin & initials from 415 syllables)
         val inferred = inferPinyinForChinese(first)
-        if (inferred.isNotEmpty() && first.all { it in '\\u4e00'..'\\u9fff' }) {
+        if (inferred.isNotEmpty() && first.all { it in '\u4e00'..'\u9fff' }) {
             val initials = extractInitials(inferred)
             return ImportedLexEntry(
                 word = first,
