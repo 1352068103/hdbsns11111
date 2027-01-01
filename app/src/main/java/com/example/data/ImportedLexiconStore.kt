@@ -163,8 +163,8 @@ class ImportedLexiconStore(context: Context) {
             val nextPacks = _installedPacks.value + pack.id
             metaPrefs.edit().putStringSet(KEY_PACKS, nextPacks).apply()
             _installedPacks.value = nextPacks
+            mergeEntriesLocked(parsed)
         }
-        mergeEntries(parsed)
         return parsed.size
     }
 
@@ -216,20 +216,25 @@ class ImportedLexiconStore(context: Context) {
     private fun mergeEntries(incoming: List<ImportedLexEntry>) {
         synchronized(lock) {
             reloadFromDiskLocked()
-            val map = LinkedHashMap<String, ImportedLexEntry>(_index.value.size + incoming.size)
-            for (e in _index.value.entries) {
-                map["${e.pinyin}\u0000${e.word}"] = e
-            }
-            for (e in incoming) {
-                val k = "${e.pinyin}\u0000${e.word}"
-                val prev = map[k]
-                map[k] = if (prev != null && prev.weight > e.weight) prev else e
-            }
-            val merged = map.values
-                .sortedByDescending { it.weight }
-                .take(MAX_STORED_ENTRIES)
-            writeEntriesLocked(merged)
+            mergeEntriesLocked(incoming)
         }
+    }
+
+    /** Must be called while holding the process-wide lock. */
+    private fun mergeEntriesLocked(incoming: List<ImportedLexEntry>) {
+        val map = LinkedHashMap<String, ImportedLexEntry>(_index.value.size + incoming.size)
+        for (e in _index.value.entries) {
+            map["${e.pinyin}\u0000${e.word}"] = e
+        }
+        for (e in incoming) {
+            val k = "${e.pinyin}\u0000${e.word}"
+            val prev = map[k]
+            map[k] = if (prev != null && prev.weight > e.weight) prev else e
+        }
+        val merged = map.values
+            .sortedByDescending { it.weight }
+            .take(MAX_STORED_ENTRIES)
+        writeEntriesLocked(merged)
     }
 
     private fun writeEntriesLocked(entries: List<ImportedLexEntry>) {
