@@ -486,6 +486,9 @@ class SmartTypingEngineTest {
         assertTrue("The first initial should expose selectable Chinese characters", candidates.any {
             it.text.any { ch -> ch in '\u4e00'..'\u9fff' } && it.consumedLength == 1
         })
+        assertTrue("The first initial should include full-lexicon characters such as 许", candidates.any {
+            it.text == "许" && it.consumedLength == 1
+        })
         assertTrue("The second initial should remain visible beside the first segment", candidates.any {
             it.text.any { ch -> ch in '\u4e00'..'\u9fff' } && it.consumedLength == 3
         })
