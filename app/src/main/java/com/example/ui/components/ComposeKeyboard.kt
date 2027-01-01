@@ -116,6 +116,7 @@ fun TactileComposeKeyboard(
     onInsertEmoji: (String) -> Unit = {},
     onInsertKaomoji: (String) -> Unit = {},
     onCheckEmojiUpdate: () -> Unit = {},
+    onClearDraft: () -> Unit = {},
     maxKeyboardHeight: Dp? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -259,29 +260,7 @@ fun TactileComposeKeyboard(
                     }
                 }
             }
-            if (isChinese && layoutMode == KeyboardLayoutMode.QWERTY && composingBuffer.isNotEmpty() && !composingBuffer.endsWith("'")) {
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .padding(end = 4.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(kb.funcKeyCap)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
-                        .clickable {
-                            tapHaptic()
-                            onKeyPress("'")
-                        }
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                        .testTag("key_pinyin_split"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "分词 '",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                        color = kb.keyText,
-                    )
-                }
-            }
+            // The full-size bottom-left key handles pinyin segmentation; no tiny duplicate chip here.
         }
 
         Spacer(modifier = Modifier.height(3.dp))
@@ -413,6 +392,7 @@ fun TactileComposeKeyboard(
         } else {
             when (layoutMode) {
                 KeyboardLayoutMode.QWERTY -> QwertyKeysSection(
+                    composingBuffer = composingBuffer,
                     isChinese = isChinese,
                     isShiftOn = isShiftOn,
                     keyHeight = keyHeight,
@@ -431,6 +411,10 @@ fun TactileComposeKeyboard(
                     onBackspace = {
                         tapHaptic()
                         onBackspace()
+                    },
+                    onClearDraft = {
+                        tapHaptic()
+                        onClearDraft()
                     },
                 )
 
@@ -667,6 +651,7 @@ private fun CandidatePill(
 
 @Composable
 private fun QwertyKeysSection(
+    composingBuffer: String,
     isChinese: Boolean,
     isShiftOn: Boolean,
     keyHeight: Dp,
@@ -677,6 +662,7 @@ private fun QwertyKeysSection(
     onKeyPress: (String) -> Unit,
     onToggleShift: () -> Unit,
     onBackspace: () -> Unit,
+    onClearDraft: () -> Unit,
 ) {
     val rows = remember(prefs.showNumberRow) {
         buildList {
@@ -702,17 +688,24 @@ private fun QwertyKeysSection(
             ) {
                 if (rowIdx == rows.lastIndex) {
                     MechanicalKey(
-                        label = "",
-                        icon = if (isShiftOn) Icons.Filled.KeyboardCapslock else Icons.Filled.KeyboardArrowUp,
+                        label = if (isChinese) "分词" else "",
+                        icon = if (isChinese) null else if (isShiftOn) Icons.Filled.KeyboardCapslock else Icons.Filled.KeyboardArrowUp,
                         height = rowHeight,
                         allowCompactFloor = allowCompactFloor,
-                        isFunction = !isShiftOn,
-                        isAccent = isShiftOn,
-                        onClick = onToggleShift,
+                        isFunction = isChinese || !isShiftOn,
+                        isAccent = !isChinese && isShiftOn,
+                        textSizeSp = if (isChinese) 14.5f else null,
+                        onClick = {
+                            if (isChinese) {
+                                if (composingBuffer.isNotEmpty() && !composingBuffer.endsWith("'")) onKeyPress("'")
+                            } else {
+                                onToggleShift()
+                            }
+                        },
                         modifier = Modifier
                             .weight(1.28f)
-                            .testTag("key_shift"),
-                        contentDesc = stringResource(R.string.cd_shift),
+                            .testTag(if (isChinese) "key_pinyin_split" else "key_shift"),
+                        contentDesc = if (isChinese) "拼音分词" else stringResource(R.string.cd_shift),
                     )
                 }
 
@@ -754,10 +747,11 @@ private fun QwertyKeysSection(
                         isFunction = true,
                         repeatOnHold = true,
                         onClick = onBackspace,
+                        onSwipeUp = onClearDraft,
                         modifier = Modifier
                             .weight(1.28f)
                             .testTag("key_backspace"),
-                        contentDesc = stringResource(R.string.cd_backspace),
+                        contentDesc = stringResource(R.string.cd_backspace) + "，上滑清空",
                     )
                 }
             }
@@ -1126,15 +1120,13 @@ private fun MechanicalKey(
                                     isSwipingUp = dy <= -swipeThresholdPx && abs(dy) > abs(dx) * 1.1f
                                 }
                             } else {
-                                if (!repeatOnHold) {
-                                    if (isSwipingUp && currentOnSwipeUp != null) {
-                                        shouldTriggerSwipe = true
-                                        shouldTriggerOnRelease = false
-                                    } else {
-                                        shouldTriggerOnRelease =
-                                            change.position.x in -releaseSlopPx..(size.width + releaseSlopPx) &&
-                                                change.position.y in -releaseSlopPx..(size.height + releaseSlopPx)
-                                    }
+                                if (isSwipingUp && currentOnSwipeUp != null) {
+                                    shouldTriggerSwipe = true
+                                    shouldTriggerOnRelease = false
+                                } else if (!repeatOnHold) {
+                                    shouldTriggerOnRelease =
+                                        change.position.x in -releaseSlopPx..(size.width + releaseSlopPx) &&
+                                            change.position.y in -releaseSlopPx..(size.height + releaseSlopPx)
                                 }
                                 change.consume()
                                 break
