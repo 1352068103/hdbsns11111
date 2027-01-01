@@ -132,7 +132,7 @@ fun TactileComposeKeyboard(
     val candidateHeight = if (isCompactHeight) 34.dp else 46.dp
     val trayVertPad = if (isCompactHeight) 3.dp else 5.dp
     val rowGap = if (isCompactHeight) 3.dp else 6.dp
-    val rowCount = if (layoutMode == KeyboardLayoutMode.QWERTY && prefs.showNumberRow) 5 else 4
+    val rowCount = if (layoutMode == KeyboardLayoutMode.SYMBOLS || (layoutMode == KeyboardLayoutMode.QWERTY && prefs.showNumberRow)) 5 else 4
     val desiredBaseKeyHeight = (50f * prefs.keyHeightScale).dp
     val budgetPerRow = if (maxKeyboardHeight != null) {
         val chrome = (trayVertPad * 2) + toolbarHeight + candidateHeight + 3.dp + (rowGap * (rowCount - 1))
