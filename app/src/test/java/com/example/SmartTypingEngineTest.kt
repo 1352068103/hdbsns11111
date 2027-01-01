@@ -553,6 +553,19 @@ class SmartTypingEngineTest {
     }
 
     @Test
+    fun plainWordListImportIncludesUnambiguousSingleCharacters() {
+        val parsed = com.example.engine.RimeDictParser.parse(
+            listOf("我", "你", "好", "重").joinToString("\n"),
+            sourceTag = "test",
+        )
+        val byWord = parsed.associateBy { it.word }
+        assertEquals("wo", byWord["我"]?.pinyin)
+        assertEquals("ni", byWord["你"]?.pinyin)
+        assertEquals("hao", byWord["好"]?.pinyin)
+        assertFalse("Ambiguous single character must not be guessed", "重" in byWord)
+    }
+
+    @Test
     fun plainWordListImportBuildsInitialsFromResolvedPhrasePinyin() {
         val rawWords = listOf("重庆", "银行", "旅行", "厦门").joinToString("\n")
         val parsed = com.example.engine.RimeDictParser.parse(rawWords, sourceTag = "test")
