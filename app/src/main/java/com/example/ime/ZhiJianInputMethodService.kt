@@ -28,6 +28,15 @@ import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import com.example.data.ClipboardEntry
+import com.example.data.EmojiKaomojiSnapshot
+import com.example.ui.CursorDirection
+import com.example.ui.KeyboardLayoutMode
+import com.example.ui.components.TactileComposeKeyboard
+import com.example.ui.theme.ZhiJianTheme
 import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -83,6 +92,18 @@ class ZhiJianInputMethodService : InputMethodService() {
     private var aiJob: Job? = null
 
     private var composingBuffer = StringBuilder()
+
+    // Observable state consumed by the shared Compose keyboard inside the IME window.
+    private val composeComposing = mutableStateOf("")
+    private val composeCandidates = mutableStateOf<List<CandidateItem>>(emptyList())
+    private val composeLayout = mutableStateOf(KeyboardLayoutMode.QWERTY)
+    private val composeChinese = mutableStateOf(true)
+    private val composeShift = mutableStateOf(false)
+    private val composePrefs = mutableStateOf(TypingPreferences())
+    private val composeClipboard = mutableStateOf<List<ClipboardEntry>>(emptyList())
+    private val composeEmoji = mutableStateOf(EmojiKaomojiSnapshot())
+    private val composeEmojiUpdating = mutableStateOf(false)
+    private val composeSelectMode = mutableStateOf(false)
     private var pendingPhrasePinyin = StringBuilder()
     private var pendingPhraseText = StringBuilder()
     private var isChineseMode = true
@@ -331,216 +352,165 @@ class ZhiJianInputMethodService : InputMethodService() {
     }
 
     override fun onCreateInputView(): View {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val view = ComposeView(this).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
-            setPadding(dp(2f), dp(4f), dp(2f), dp(8f))
-        }
-        rootLayout = root
-        ViewCompat.setOnApplyWindowInsetsListener(root) { _, windowInsets ->
-            val insets = windowInsets.getInsets(
-                WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout(),
-            )
-            if (insets.bottom != navBarBottomInsetPx ||
-                insets.left != navBarLeftInsetPx ||
-                insets.right != navBarRightInsetPx
-            ) {
-                navBarBottomInsetPx = insets.bottom
-                navBarLeftInsetPx = insets.left
-                navBarRightInsetPx = insets.right
-                applyRootInsetsPadding()
-            }
-            windowInsets
-        }
-
-        // Fixed-height composing & quick utility strip (clipboard / paste / copy / cursor arrows)
-        val composingBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(38f),
-            )
-            setPadding(dp(6f), dp(2f), dp(6f), dp(2f))
-        }
-        composingBarView = composingBar
-        composingLabel = TextView(this).apply {
-            textSize = 13f
-            typeface = Typeface.MONOSPACE
-            maxLines = 1
-        }
-        composingBar.addView(composingLabel)
-
-        splitChipView = TextView(this).apply {
-            text = "分词 '"
-            textSize = 11.5f
-            setPadding(dp(8f), dp(3f), dp(8f), dp(3f))
-            visibility = View.GONE
-            setOnClickListener {
-                performHaptic(this)
-                onCharPressed("'")
-            }
-        }
-        val splitLp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { marginStart = dp(8f) }
-        composingBar.addView(splitChipView, splitLp)
-
-        val tools = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-        }
-        fun makeToolbarChip(label: String, weight: Float, onClick: () -> Unit): TextView {
-            return TextView(this).apply {
-                text = label
-                textSize = 12f
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                maxLines = 1
-                layoutParams = LinearLayout.LayoutParams(0, dp(32f), weight).apply {
-                    marginEnd = dp(4f)
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setContent {
+                ZhiJianTheme(themeMode = prefsManager.readThemeMode()) {
+                    TactileComposeKeyboard(
+                        composingBuffer = composeComposing.value,
+                        candidates = composeCandidates.value,
+                        isChinese = composeChinese.value,
+                        layoutMode = composeLayout.value,
+                        isShiftOn = composeShift.value,
+                        prefs = composePrefs.value,
+                        onKeyPress = ::onCharPressed,
+                        onBackspace = ::onBackspace,
+                        onSpace = ::onSpacePressed,
+                        onEnter = ::onEnterPressed,
+                        onToggleShift = {
+                            isShiftOn = !isShiftOn
+                            publishComposeKeyboardState()
+                        },
+                        onToggleLanguage = {
+                            if (!isDirectLatinField) isChineseMode = !isChineseMode
+                            publishComposeKeyboardState()
+                            updateCandidates()
+                        },
+                        onToggleT9 = {
+                            isT9Mode = !isT9Mode
+                            isSymbolMode = false
+                            publishComposeKeyboardState()
+                            updateCandidates()
+                        },
+                        onToggleSymbols = {
+                            isSymbolMode = !isSymbolMode
+                            publishComposeKeyboardState()
+                            updateCandidates()
+                        },
+                        onCandidateClick = { commitCandidate(it) },
+                        onCandidateLongClick = { showCandidateTuneDialog(it) },
+                        clipboardEntries = composeClipboard.value,
+                        isSelectMode = composeSelectMode.value,
+                        hasSelection = runCatching {
+                            currentInputConnection?.getSelectedText(0)?.isNotEmpty() == true
+                        }.getOrDefault(false),
+                        onOpenClipboard = {
+                            flushComposingRaw()
+                            if (!isPasswordField) clipboardStore.syncFromSystemClipboard()
+                            isClipboardMode = true
+                            isEmojiMode = false
+                            isEditCursorMode = false
+                            isSelectMode = false
+                            publishComposeKeyboardState()
+                        },
+                        onOpenEditCursor = {
+                            flushComposingRaw()
+                            isEditCursorMode = true
+                            isClipboardMode = false
+                            isEmojiMode = false
+                            publishComposeKeyboardState()
+                        },
+                        onBackToKeyboard = {
+                            isClipboardMode = false
+                            isEmojiMode = false
+                            isEditCursorMode = false
+                            isSelectMode = false
+                            publishComposeKeyboardState()
+                        },
+                        onQuickPaste = ::performPasteLatest,
+                        onPasteClipboardText = {
+                            if (!isPasswordField) {
+                                commitTextDirect(it)
+                                clipboardStore.capture(it)
+                            }
+                            publishComposeKeyboardState()
+                        },
+                        onToggleClipboardPin = {
+                            clipboardStore.togglePin(it)
+                            publishComposeKeyboardState()
+                        },
+                        onDeleteClipboardEntry = {
+                            clipboardStore.delete(it)
+                            publishComposeKeyboardState()
+                        },
+                        onClearUnpinnedClipboard = {
+                            clipboardStore.clearUnpinned()
+                            publishComposeKeyboardState()
+                        },
+                        onMoveCursor = { direction ->
+                            val keyCode = when (direction) {
+                                CursorDirection.UP -> KeyEvent.KEYCODE_DPAD_UP
+                                CursorDirection.DOWN -> KeyEvent.KEYCODE_DPAD_DOWN
+                                CursorDirection.LEFT -> KeyEvent.KEYCODE_DPAD_LEFT
+                                CursorDirection.RIGHT -> KeyEvent.KEYCODE_DPAD_RIGHT
+                                CursorDirection.HOME -> KeyEvent.KEYCODE_MOVE_HOME
+                                CursorDirection.END -> KeyEvent.KEYCODE_MOVE_END
+                            }
+                            sendCursorKeyEvent(keyCode)
+                        },
+                        onToggleSelectMode = {
+                            isSelectMode = !isSelectMode
+                            publishComposeKeyboardState()
+                        },
+                        onSelectAll = {
+                            currentInputConnection?.performContextMenuAction(android.R.id.selectAll)
+                            publishComposeKeyboardState()
+                        },
+                        onCopy = ::performCopyAction,
+                        onCut = ::performCutAction,
+                        emojiKaomojiSnapshot = composeEmoji.value,
+                        isEmojiUpdating = composeEmojiUpdating.value,
+                        onOpenEmoji = {
+                            flushComposingRaw()
+                            emojiKaomojiStore.reloadIfRevisionChanged()
+                            isEmojiMode = true
+                            isClipboardMode = false
+                            isEditCursorMode = false
+                            isSelectMode = false
+                            publishComposeKeyboardState()
+                        },
+                        onInsertEmoji = {
+                            emojiKaomojiStore.recordEmojiUsed(it)
+                            commitTextDirect(it)
+                            publishComposeKeyboardState()
+                        },
+                        onInsertKaomoji = {
+                            emojiKaomojiStore.recordKaomojiUsed(it)
+                            commitTextDirect(it)
+                            publishComposeKeyboardState()
+                        },
+                        onCheckEmojiUpdate = { syncEmojiKaomojiInIme(silent = false) },
+                        onClearDraft = ::clearComposingBuffer,
+                    )
                 }
-                setOnClickListener {
-                    performHaptic(this)
-                    onClick()
-                }
             }
         }
-        quickEmojiChip = makeToolbarChip("表情", 0.92f) {
-            flushComposingRaw()
-            emojiKaomojiStore.reloadIfRevisionChanged()
-            isEmojiMode = !isEmojiMode
-            isClipboardMode = false
-            isEditCursorMode = false
-            isSelectMode = false
-            refreshKeyboardColorsAndKeys()
-            updateCandidates()
-        }.also { tools.addView(it) }
-        quickClipChip = makeToolbarChip("剪贴板", 1.02f) {
-            flushComposingRaw()
-            if (!isPasswordField) clipboardStore.syncFromSystemClipboard()
-            isClipboardMode = !isClipboardMode
-            isEmojiMode = false
-            isEditCursorMode = false
-            isSelectMode = false
-            refreshKeyboardColorsAndKeys()
-            updateCandidates()
-        }.also { tools.addView(it) }
-        quickPasteChip = makeToolbarChip("粘贴", 0.84f) {
-            performPasteLatest()
-        }.also { tools.addView(it) }
-        quickCopyChip = makeToolbarChip("复制", 0.84f) {
-            performCopyAction()
-        }.also { tools.addView(it) }
-        quickEditChip = makeToolbarChip("方向/选", 1.12f) {
-            flushComposingRaw()
-            isEditCursorMode = !isEditCursorMode
-            isClipboardMode = false
-            isEmojiMode = false
-            if (!isEditCursorMode) isSelectMode = false
-            refreshKeyboardColorsAndKeys()
-            updateCandidates()
-        }.also {
-            (it.layoutParams as LinearLayout.LayoutParams).marginEnd = 0
-            tools.addView(it)
-        }
-        quickToolRow = tools
-        composingBar.addView(tools)
+        publishComposeKeyboardState()
+        return view
+    }
 
-        t9ChipView = TextView(this).apply {
-            visibility = View.GONE
+    private fun publishComposeKeyboardState(candidates: List<CandidateItem>? = null) {
+        composeComposing.value = composingBuffer.toString()
+        composeCandidates.value = candidates ?: computeCurrentCandidates()
+        composeLayout.value = when {
+            isEmojiMode -> KeyboardLayoutMode.EMOJI
+            isClipboardMode -> KeyboardLayoutMode.CLIPBOARD
+            isEditCursorMode -> KeyboardLayoutMode.EDIT_CURSOR
+            isSymbolMode -> KeyboardLayoutMode.SYMBOLS
+            isT9Mode -> KeyboardLayoutMode.T9
+            else -> KeyboardLayoutMode.QWERTY
         }
-        composingBar.addView(t9ChipView)
-
-        root.addView(composingBar)
-
-        // Candidate + AI bar
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(48f),
-            )
-            setPadding(dp(4f), dp(2f), dp(4f), dp(4f))
-        }
-        topBarView = topBar
-
-        val scroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-        }
-        candidatesScroll = scroll
-        candidatesRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-        }
-        scroll.addView(candidatesRow)
-        topBar.addView(scroll)
-
-        aiChipView = TextView(this).apply {
-            text = "✨ AI纠错"
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
-            minHeight = dp(36f)
-            setOnClickListener {
-                performHaptic(this)
-                triggerAiCorrectionOnCursor()
-            }
-        }
-        val aiLp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            dp(36f),
-        ).apply { marginStart = dp(6f) }
-        topBar.addView(aiChipView, aiLp)
-
-        candidatesMoreView = TextView(this).apply {
-            text = "更多"
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setPadding(dp(7f), dp(4f), dp(7f), dp(4f))
-            minHeight = dp(32f)
-            visibility = View.GONE
-            setOnClickListener {
-                performHaptic(this)
-                showExpandedCandidates()
-            }
-        }
-        val moreLp = LinearLayout.LayoutParams(dp(44f), dp(36f)).apply {
-            marginStart = dp(4f)
-        }
-        topBar.addView(candidatesMoreView, moreLp)
-
-        root.addView(topBar)
-
-        // Keyboard rows container
-        keyboardBody = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            )
-        }
-        root.addView(keyboardBody)
-
-        refreshKeyboardColorsAndKeys()
-        updateCandidates()
-        return root
+        composeChinese.value = isChineseMode && !isDirectLatinField
+        composeShift.value = isShiftOn
+        composePrefs.value = typingPrefs
+        composeClipboard.value = if (isPasswordField) emptyList() else clipboardStore.getSnapshot()
+        composeEmoji.value = emojiKaomojiStore.getSnapshot()
+        composeEmojiUpdating.value = isEmojiUpdating
+        composeSelectMode.value = isSelectMode
     }
 
     private fun refreshKeyboardColorsAndKeys() {
@@ -1985,6 +1955,7 @@ class ZhiJianInputMethodService : InputMethodService() {
         val accentText = if (dark) Color.parseColor("#60A5FA") else Color.parseColor("#2563EB")
 
         val items = computeCurrentCandidates()
+        publishComposeKeyboardState(items)
         candidatesMoreView?.visibility = if (raw.isNotEmpty() && items.size > 3) View.VISIBLE else View.GONE
         candidatesMoreView?.apply {
             val moreBg = if (dark) Color.parseColor("#334155") else Color.parseColor("#DBEAFE")
@@ -2059,6 +2030,28 @@ class ZhiJianInputMethodService : InputMethodService() {
                 }
             }
             .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun showCandidateTuneDialog(item: CandidateItem) {
+        val raw = composingBuffer.toString()
+        if (raw.isEmpty() || item.isPrediction || item.score >= 90f) return
+        val keys = SmartTypingEngine.resolveFrequencyKeys(raw, item)
+        AlertDialog.Builder(this)
+            .setTitle("调整候选词：${item.text}")
+            .setItems(arrayOf("置顶这个词", "屏蔽这个词", "取消")) { _, which ->
+                when (which) {
+                    0 -> {
+                        if (keys.isNotEmpty()) wordFrequencyStore.pinWord(keys, item.text)
+                        Toast.makeText(this, "已置顶「${item.text}」", Toast.LENGTH_SHORT).show()
+                    }
+                    1 -> {
+                        if (keys.isNotEmpty()) wordFrequencyStore.suppressWord(keys, item.text)
+                        Toast.makeText(this, "已屏蔽「${item.text}」", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                updateCandidates()
+            }
             .show()
     }
 
@@ -2687,6 +2680,7 @@ class ZhiJianInputMethodService : InputMethodService() {
     private fun syncEmojiKaomojiInIme(silent: Boolean) {
         if (isEmojiUpdating) return
         isEmojiUpdating = true
+        publishComposeKeyboardState()
         if (!silent && isEmojiMode) refreshKeyboardColorsAndKeys()
         serviceScope.launch {
             try {
