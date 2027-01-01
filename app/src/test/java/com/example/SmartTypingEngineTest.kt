@@ -512,5 +512,17 @@ class SmartTypingEngineTest {
             )
         }
     }
+    @Test
+    fun plainWordListImportDoesNotGuessPolyphonicReadings() {
+        assertEquals("chongqing", com.example.engine.RimeDictParser.inferPinyinForChinese("重庆"))
+        assertEquals("yinhang", com.example.engine.RimeDictParser.inferPinyinForChinese("银行"))
+        assertEquals("zhuanshenlikai", com.example.engine.RimeDictParser.inferPinyinForChinese("转身离开"))
+
+        // Without a phrase-level reading, an ambiguous character must not be assigned
+        // whichever pronunciation happened to appear first in the syllable table.
+        assertEquals("", com.example.engine.RimeDictParser.inferPinyinForChinese("重"))
+        assertEquals("", com.example.engine.RimeDictParser.inferPinyinForChinese("行"))
+    }
+
 }
 
