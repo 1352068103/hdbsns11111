@@ -23,10 +23,23 @@ data class ImportedLexiconIndex(
     val byPinyin: Map<String, List<ImportedLexEntry>> = emptyMap(),
     val byInitials: Map<String, List<ImportedLexEntry>> = emptyMap(),
     val byT9: Map<String, List<ImportedLexEntry>> = emptyMap(),
-    /** Imported phrases grouped by every useful incomplete full-Pinyin prefix. */
-    val byPinyinPrefix: Map<String, List<ImportedLexEntry>> = emptyMap(),
 ) {
     val size: Int get() = entries.size
+
+    /**
+     * Resolve incomplete Pinyin through the existing exact index. This scans distinct
+     * Pinyin keys, not all dictionary entries, and avoids duplicating every entry into
+     * up to eleven additional prefix buckets (which can exhaust memory on large packs).
+     */
+    fun findPinyinPrefix(prefix: String, limit: Int = 8): List<ImportedLexEntry> {
+        if (prefix.length < 2 || limit <= 0) return emptyList()
+        return byPinyin.asSequence()
+            .filter { (pinyin, _) -> pinyin.startsWith(prefix) && pinyin.length > prefix.length }
+            .sortedBy { it.key }
+            .flatMap { it.value.asSequence() }
+            .take(limit)
+            .toList()
+    }
 
     companion object {
         val EMPTY = ImportedLexiconIndex()
@@ -42,16 +55,9 @@ data class ImportedLexiconIndex(
             val byPinyin = HashMap<String, MutableList<ImportedLexEntry>>()
             val byInitials = HashMap<String, MutableList<ImportedLexEntry>>()
             val byT9 = HashMap<String, MutableList<ImportedLexEntry>>()
-            val byPinyinPrefix = HashMap<String, MutableList<ImportedLexEntry>>()
             for (e in sorted) {
                 if (e.pinyin.isNotEmpty()) {
                     byPinyin.getOrPut(e.pinyin) { mutableListOf() }.add(e)
-                    // Keep bounded prefix buckets so partial input can discover imported
-                    // phrases without scanning the entire dictionary on every keystroke.
-                    val maxPrefix = minOf(e.pinyin.length - 1, 12)
-                    for (prefixLength in 2..maxPrefix) {
-                        byPinyinPrefix.getOrPut(e.pinyin.substring(0, prefixLength)) { mutableListOf() }.add(e)
-                    }
                 }
                 if (e.initials.length >= 2) {
                     byInitials.getOrPut(e.initials) { mutableListOf() }.add(e)
@@ -65,7 +71,6 @@ data class ImportedLexiconIndex(
                 byPinyin = byPinyin,
                 byInitials = byInitials,
                 byT9 = byT9,
-                byPinyinPrefix = byPinyinPrefix,
             )
         }
     }
