@@ -137,8 +137,10 @@ class WordFrequencyStore(context: Context) {
     fun pinWord(pinyinKeys: Collection<String>, word: String) {
         val cleanWord = word.trim()
         if (cleanWord.isEmpty()) return
+        // Keep apostrophe boundaries exactly as recordSelection does. Explicit
+        // syllable boundaries (for example "xi'an") are distinct frequency keys.
         val normalizedKeys = pinyinKeys
-            .map { it.trim().lowercase().replace("'", "") }
+            .map { it.trim().lowercase() }
             .filter { it.isNotEmpty() }
             .distinct()
         if (normalizedKeys.isEmpty()) return
@@ -172,8 +174,10 @@ class WordFrequencyStore(context: Context) {
     fun suppressWord(pinyinKeys: Collection<String>, word: String) {
         val cleanWord = word.trim()
         if (cleanWord.isEmpty()) return
+        // Keep apostrophe boundaries exactly as recordSelection does. Explicit
+        // syllable boundaries (for example "xi'an") are distinct frequency keys.
         val normalizedKeys = pinyinKeys
-            .map { it.trim().lowercase().replace("'", "") }
+            .map { it.trim().lowercase() }
             .filter { it.isNotEmpty() }
             .distinct()
         if (normalizedKeys.isEmpty()) return
