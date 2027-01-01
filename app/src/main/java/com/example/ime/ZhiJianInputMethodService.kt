@@ -1,12 +1,6 @@
 package com.example.ime
 
-import android.annotation.SuppressLint
 import android.app.AlertDialog
-import android.content.res.Configuration
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.Handler
@@ -14,20 +8,11 @@ import android.os.Looper
 import android.text.InputType
 import android.util.Log
 import android.util.TypedValue
-import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.ExtractedTextRequest
-import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
-import android.widget.LinearLayout
-import android.widget.PopupWindow
-import android.widget.ScrollView
-import android.widget.TextView
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -51,11 +36,8 @@ import com.example.data.ImportedLexiconStore
 import com.example.data.PrefsManager
 import com.example.data.WordFrequencyStore
 import com.example.engine.CandidateItem
-import com.example.engine.KeySwipeSymbols
 import com.example.engine.SmartTypingEngine
 import com.example.engine.TypingPreferences
-import com.example.ui.theme.ThemeMode
-import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -286,17 +268,6 @@ class ZhiJianInputMethodService : InputMethodService() {
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to load shortcuts snapshot", e)
-            }
-        }
-    }
-
-    private fun isDarkMode(): Boolean {
-        return when (prefsManager.readThemeMode()) {
-            ThemeMode.LIGHT -> false
-            ThemeMode.DARK -> true
-            ThemeMode.SYSTEM -> {
-                val mask = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-                mask == Configuration.UI_MODE_NIGHT_YES
             }
         }
     }
@@ -895,29 +866,6 @@ class ZhiJianInputMethodService : InputMethodService() {
         publishComposeKeyboardState(computeCurrentCandidates())
     }
 
-    private fun showExpandedCandidates() {
-        val raw = composingBuffer.toString()
-        if (raw.isEmpty()) return
-        val items = computeCurrentCandidates()
-        if (items.isEmpty()) return
-        val labels = items.map { item ->
-            if (item.isAutoFixed && !item.fixHint.isNullOrBlank()) {
-                "${item.text}·改"
-            } else {
-                item.text
-            }
-        }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("选择候选字")
-            .setItems(labels) { _, which ->
-                items.getOrNull(which)?.let { candidate ->
-                    commitCandidate(candidate)
-                }
-            }
-            .setNegativeButton("关闭", null)
-            .show()
-    }
-
     private fun showCandidateTuneDialog(item: CandidateItem) {
         val raw = composingBuffer.toString()
         if (raw.isEmpty() || item.isPrediction || item.score >= 90f) return
@@ -1129,8 +1077,6 @@ class ZhiJianInputMethodService : InputMethodService() {
 
     companion object {
         private const val TAG = "ZhiJianIME"
-        private const val REPEAT_DELETE_INITIAL_DELAY_MS = 380L
-        private const val REPEAT_DELETE_INTERVAL_MS = 55L
         private const val REPEAT_ARROW_INITIAL_DELAY_MS = 340L
         private const val REPEAT_ARROW_INTERVAL_MS = 80L
     }
