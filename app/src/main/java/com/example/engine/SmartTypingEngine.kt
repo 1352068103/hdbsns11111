@@ -342,7 +342,7 @@ object SmartTypingEngine {
             }
 
             addCandidate(CandidateItem(text = rawBuffer, matchedInput = rawBuffer, score = 99f))
-            return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = false, maxResults = if (isSingleInitialLookup || raw.contains('\'')) maxOf(maxResults, 240) else maxResults)
+            return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = false, maxResults = if (isSingleInitialLookup || raw.contains('\'')) maxOf(maxResults, if (raw.contains('\'')) 480 else 240) else maxResults)
         }
 
         val compactRaw = raw.replace("'", "")
