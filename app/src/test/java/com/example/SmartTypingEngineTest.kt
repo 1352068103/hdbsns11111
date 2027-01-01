@@ -475,7 +475,7 @@ class SmartTypingEngineTest {
     @Test
     fun singleInitialLookupExpandsBeyondStarterWords() {
         val x = SmartTypingEngine.getChineseCandidates("x", emptyMap(), prefs)
-        assertTrue("x should include more than the ten starter characters", x.count { it.text.length == 1 && it.text[0] in '\\u4e00'..'\\u9fff' } > 10)
+        assertTrue("x should include more than the ten starter characters", x.count { it.text.length == 1 && it.text[0] in '\u4e00'..'\u9fff' } > 10)
         assertTrue("x should include characters discovered from the full Pinyin lexicon", x.any { it.text == "许" })
         assertTrue("x should include the expanded candidate list", x.size > 10)
     }
