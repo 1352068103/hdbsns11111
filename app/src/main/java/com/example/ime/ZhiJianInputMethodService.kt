@@ -452,6 +452,7 @@ class ZhiJianInputMethodService : InputMethodService() {
                                 CursorDirection.END -> KeyEvent.KEYCODE_MOVE_END
                             }
                             sendCursorKeyEvent(keyCode)
+                            publishComposeKeyboardState()
                         },
                         onToggleSelectMode = {
                             isSelectMode = !isSelectMode
