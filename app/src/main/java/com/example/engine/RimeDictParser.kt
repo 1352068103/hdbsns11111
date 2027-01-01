@@ -23,6 +23,8 @@ data class ImportedLexiconIndex(
     val byPinyin: Map<String, List<ImportedLexEntry>> = emptyMap(),
     val byInitials: Map<String, List<ImportedLexEntry>> = emptyMap(),
     val byT9: Map<String, List<ImportedLexEntry>> = emptyMap(),
+    /** Imported phrases grouped by every useful incomplete full-Pinyin prefix. */
+    val byPinyinPrefix: Map<String, List<ImportedLexEntry>> = emptyMap(),
 ) {
     val size: Int get() = entries.size
 
@@ -40,9 +42,16 @@ data class ImportedLexiconIndex(
             val byPinyin = HashMap<String, MutableList<ImportedLexEntry>>()
             val byInitials = HashMap<String, MutableList<ImportedLexEntry>>()
             val byT9 = HashMap<String, MutableList<ImportedLexEntry>>()
+            val byPinyinPrefix = HashMap<String, MutableList<ImportedLexEntry>>()
             for (e in sorted) {
                 if (e.pinyin.isNotEmpty()) {
                     byPinyin.getOrPut(e.pinyin) { mutableListOf() }.add(e)
+                    // Keep bounded prefix buckets so partial input can discover imported
+                    // phrases without scanning the entire dictionary on every keystroke.
+                    val maxPrefix = minOf(e.pinyin.length - 1, 12)
+                    for (prefixLength in 2..maxPrefix) {
+                        byPinyinPrefix.getOrPut(e.pinyin.substring(0, prefixLength)) { mutableListOf() }.add(e)
+                    }
                 }
                 if (e.initials.length >= 2) {
                     byInitials.getOrPut(e.initials) { mutableListOf() }.add(e)
@@ -56,6 +65,7 @@ data class ImportedLexiconIndex(
                 byPinyin = byPinyin,
                 byInitials = byInitials,
                 byT9 = byT9,
+                byPinyinPrefix = byPinyinPrefix,
             )
         }
     }
