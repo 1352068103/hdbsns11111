@@ -1237,18 +1237,25 @@ class ZhiJianInputMethodService : InputMethodService() {
             }
 
             if (rowIdx == rows.lastIndex) {
+                val useSegmentationKey = isChineseMode && !isDirectLatinField && !isT9Mode
                 rowView.addView(
                     makeKeyView(
-                        label = if (isShiftOn) "⇧" else "↑",
+                        label = if (useSegmentationKey) "分词" else if (isShiftOn) "⇧" else "↑",
                         weight = 1.28f,
                         heightPx = rowHeight,
-                        bg = if (isShiftOn) accentBg else funcBg,
-                        shadow = if (isShiftOn) accentShadow else funcShadow,
-                        textColor = if (isShiftOn) Color.WHITE else keyText,
-                        textSizeSp = 18f,
+                        bg = if (!useSegmentationKey && isShiftOn) accentBg else funcBg,
+                        shadow = if (!useSegmentationKey && isShiftOn) accentShadow else funcShadow,
+                        textColor = if (!useSegmentationKey && isShiftOn) Color.WHITE else keyText,
+                        textSizeSp = if (useSegmentationKey) 14.5f else 18f,
                     ) {
-                        isShiftOn = !isShiftOn
-                        refreshKeyboardColorsAndKeys()
+                        if (useSegmentationKey) {
+                            if (composingBuffer.isNotEmpty() && !composingBuffer.endsWith("'")) {
+                                onCharPressed("'")
+                            }
+                        } else {
+                            isShiftOn = !isShiftOn
+                            refreshKeyboardColorsAndKeys()
+                        }
                     },
                 )
             }
@@ -1956,14 +1963,9 @@ class ZhiJianInputMethodService : InputMethodService() {
             }
         }
         quickToolRow?.visibility = if (raw.isEmpty()) View.VISIBLE else View.GONE
-        splitChipView?.visibility = if (isChineseMode && !isSymbolMode && !isT9Mode && !isDirectLatinField &&
-            !isClipboardMode && !isEmojiMode && !isEditCursorMode &&
-            raw.isNotEmpty() && !raw.endsWith("'")
-        ) {
-            View.VISIBLE
-        } else {
-            View.GONE
-        }
+        // Segmentation now has a full-size dedicated keyboard key.
+        // Keep the composing strip uncluttered and avoid a tiny duplicate target.
+        splitChipView?.visibility = View.GONE
 
         val row = candidatesRow ?: return
         row.removeAllViews()
