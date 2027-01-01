@@ -91,6 +91,7 @@ class ZhiJianInputMethodService : InputMethodService() {
     private var isShiftOn = false
     private var isSymbolMode = false
     private var showMoreSymbols = false
+    private var selectedSymbolCategory = 0
     private var isClipboardMode = false
     private var isEmojiMode = false
     private var emojiTabIsKaomoji = false
@@ -1037,38 +1038,90 @@ class ZhiJianInputMethodService : InputMethodService() {
         funcShadow: Int,
         keyText: Int,
     ) {
-        val rows = listOf(
-            if (isDirectLatinField) listOf(",", ".", "!", "?", ":", ";", "@", "#", "$", "%")
-            else listOf("，", "。", "！", "？", "：", "；", "、", "“”", "‘’", "@"),
-            if (isDirectLatinField) listOf("()", "[]", "{}", "\"\"", "''", "-", "_", "/", "+", "=")
-            else listOf("（）", "【】", "♡", "-", "_", "/", "+", "=", "*", "%"),
-            if (isDirectLatinField) listOf("~", "*", "&", "^", "\\", "|", "...", ";", ":", "#")
-            else listOf("~", "￥", "$", "&", "^", "[]", "{}", "……", "——", "#"),
+        val categories = listOf(
+            "中文标点" to "， 。 ！ ？ 、 ； ： 「 」 『 』 （ ） 【 】 《 》 〈 〉 …… —— · 〃 々 〜",
+            "英文符号" to ", . ! ? : ; @ # $ % & * _ - + = / \\ | ~ ` ' \" < >",
+            "数学" to "＋ － × ÷ ＝ ≠ ≈ ＜ ＞ ≤ ≥ ± ∓ ∞ √ ∛ ∑ ∏ ∫ ∮ ∂ ∆ ∇ π θ α β",
+            "货币单位" to "¥ ￥ $ € £ ₩ ₹ ₽ ₺ ₫ ฿ ₴ ₦ ₱ ¢ 元 圆 ℃ ℉ ° ′ ″ ㎜ ㎝ ㎞ ㎡",
+            "括号" to "( ) [ ] { } < > （ ） 【 】 〔 〕 〖 〗 《 》 「 」 『 』 〈 〉 ⟨ ⟩",
+            "箭头" to "← → ↑ ↓ ↔ ↕ ↖ ↗ ↘ ↙ ⇐ ⇒ ⇑ ⇓ ⇔ ➜ ➤ ➔ ➡ ⬅ ⬆ ⬇ ↩ ↪",
+            "星形装饰" to "★ ☆ ✦ ✧ ✩ ✪ ✫ ✬ ✭ ✮ ✯ ✰ ✨ ❖ ◆ ◇ ■ □ ● ○ ◎ ◉ ♡ ♥",
+            "法律技术" to "© ® ™ ℠ § ¶ № ※ † ‡ ‰ ‱ ℅ ℗ ℮ ⌘ ⌥ ⌃ ⇧ ⌫ ⏎",
+            "序号单位" to "① ② ③ ④ ⑤ ⑥ ⑦ ⑧ ⑨ ⑩ ⑪ ⑫ Ⅰ Ⅱ Ⅲ Ⅳ Ⅴ Ⅵ Ⅶ Ⅷ Ⅸ Ⅹ ½ ⅓ ¼ ¾",
         )
-        rows.forEach { keys ->
+        selectedSymbolCategory = selectedSymbolCategory.coerceIn(categories.indices)
+        val dark = isDarkMode()
+        val activeBg = if (dark) Color.parseColor("#1D4ED8") else Color.parseColor("#DBEAFE")
+        val activeText = if (dark) Color.WHITE else Color.parseColor("#1D4ED8")
+
+        val categoryScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(38f),
+            )
+        }
+        val categoryRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        categories.forEachIndexed { index, pair ->
+            val chip = TextView(this).apply {
+                text = pair.first
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setPadding(dp(10f), 0, dp(10f), 0)
+                setTextColor(if (index == selectedSymbolCategory) activeText else keyText)
+                background = GradientDrawable().apply {
+                    setColor(if (index == selectedSymbolCategory) activeBg else funcBg)
+                    cornerRadius = dp(12f).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    dp(32f),
+                ).apply { marginEnd = dp(5f) }
+                setOnClickListener {
+                    selectedSymbolCategory = index
+                    refreshKeyboardColorsAndKeys()
+                }
+            }
+            categoryRow.addView(chip)
+        }
+        categoryScroll.addView(categoryRow)
+        body.addView(categoryScroll)
+
+        val symbols = categories[selectedSymbolCategory].second
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+            .distinct()
+        val columns = 8
+        symbols.chunked(columns).forEach { chunk ->
             val rowView = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = dp(6f) }
+                ).apply { topMargin = dp(4f) }
             }
-            for (sym in keys) {
+            chunk.forEach { symbol ->
                 rowView.addView(
                     makeKeyView(
-                        label = sym,
+                        label = symbol,
                         weight = 1f,
                         heightPx = keyHeight,
                         bg = keyBg,
                         shadow = keyShadow,
                         textColor = keyText,
-                        textSizeSp = if (sym.length >= 2) 14.5f else 19f,
+                        textSizeSp = if (symbol.length > 1) 15f else 19f,
                         showPopup = typingPrefs.keyPopup,
                     ) {
-                        onCharPressed(sym)
+                        onCharPressed(symbol)
                     },
                 )
+            }
+            repeat(columns - chunk.size) {
+                rowView.addView(View(this), LinearLayout.LayoutParams(0, keyHeight, 1f))
             }
             body.addView(rowView)
         }
