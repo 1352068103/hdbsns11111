@@ -127,6 +127,20 @@ object SmartTypingEngine {
             }
         }
 
+        // Common elongated-key typo for the crying interjection "呜呜呜".
+        // Keep this narrowly scoped so ordinary Pinyin parsing is unaffected.
+        if (!isT9 && raw == "wwwwwu") {
+            addCandidate(
+                CandidateItem(
+                    text = "呜呜呜",
+                    matchedInput = "wuwuwu",
+                    isAutoFixed = true,
+                    fixHint = "呜呜呜",
+                    score = -9f,
+                ),
+            )
+        }
+
         // 1. Custom shortcuts take highest priority
         customShortcuts.forEach { (shortcut, expansion) ->
             val sc = shortcut.lowercase()
