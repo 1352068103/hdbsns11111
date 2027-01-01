@@ -121,6 +121,7 @@ fun TactileComposeKeyboard(
     onInsertKaomoji: (String) -> Unit = {},
     onCheckEmojiUpdate: () -> Unit = {},
     onClearDraft: () -> Unit = {},
+    onAiCorrection: () -> Unit = {},
     maxKeyboardHeight: Dp? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -253,6 +254,10 @@ fun TactileComposeKeyboard(
                     onOpenEditCursor = {
                         tapHaptic()
                         onOpenEditCursor()
+                    },
+                    onAiCorrection = {
+                        tapHaptic()
+                        onAiCorrection()
                     },
                 )
             }
