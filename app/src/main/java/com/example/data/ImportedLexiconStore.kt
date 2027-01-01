@@ -46,7 +46,8 @@ class ImportedLexiconStore(context: Context) {
     private val metaPrefs: SharedPreferences =
         appContext.getSharedPreferences(META_PREFS, Context.MODE_PRIVATE)
 
-    private val lock = Any()
+    // App and IME own separate store instances but share one process and backing file.
+    private val lock = PROCESS_LOCK
     private var loadedRevision = -1L
 
     private val _index = MutableStateFlow(ImportedLexiconIndex.EMPTY)
@@ -74,15 +75,19 @@ class ImportedLexiconStore(context: Context) {
 
     fun reloadFromDisk() {
         synchronized(lock) {
-            val rev = metaPrefs.getLong(KEY_REVISION, 0L)
-            loadedRevision = rev
-            _installedPacks.value = metaPrefs.getStringSet(KEY_PACKS, emptySet()).orEmpty().toSet()
-            _rimeIceMeta.value = readRimeIceMetaLocked()
-            _index.value = if (lexFile.exists()) {
-                parseTsvFile(lexFile)
-            } else {
-                ImportedLexiconIndex.EMPTY
-            }
+            reloadFromDiskLocked()
+        }
+    }
+
+    /** Must be called while holding the process-wide lock. */
+    private fun reloadFromDiskLocked() {
+        loadedRevision = metaPrefs.getLong(KEY_REVISION, 0L)
+        _installedPacks.value = metaPrefs.getStringSet(KEY_PACKS, emptySet()).orEmpty().toSet()
+        _rimeIceMeta.value = readRimeIceMetaLocked()
+        _index.value = if (lexFile.exists()) {
+            parseTsvFile(lexFile)
+        } else {
+            ImportedLexiconIndex.EMPTY
         }
     }
 
@@ -115,6 +120,7 @@ class ImportedLexiconStore(context: Context) {
     ): Int {
         if (entries.isEmpty()) return 0
         synchronized(lock) {
+            reloadFromDiskLocked()
             val syncedTags = summary.syncedTables.mapTo(HashSet()) { it.sourceTag }
             // Keep existing non-overlapping entries (e.g., personal txt/packs) and replace refreshed rime-ice tags cleanly
             val retained = _index.value.entries.filterNot { it.sourceTag in syncedTags }
@@ -153,6 +159,7 @@ class ImportedLexiconStore(context: Context) {
         val parsed = RimeDictParser.parse(pack.rawYaml, sourceTag = pack.sourceTag)
         if (parsed.isEmpty()) return 0
         synchronized(lock) {
+            reloadFromDiskLocked()
             val nextPacks = _installedPacks.value + pack.id
             metaPrefs.edit().putStringSet(KEY_PACKS, nextPacks).apply()
             _installedPacks.value = nextPacks
@@ -163,6 +170,7 @@ class ImportedLexiconStore(context: Context) {
 
     fun removeSourceTag(sourceTag: String, packId: String? = null) {
         synchronized(lock) {
+            reloadFromDiskLocked()
             val remaining = _index.value.entries.filterNot { it.sourceTag == sourceTag }
             if (packId != null) {
                 val nextPacks = _installedPacks.value - packId
@@ -175,6 +183,7 @@ class ImportedLexiconStore(context: Context) {
 
     fun removeEntry(pinyin: String, word: String) {
         synchronized(lock) {
+            reloadFromDiskLocked()
             val remaining = _index.value.entries.filterNot { it.pinyin == pinyin && it.word == word }
             writeEntriesLocked(remaining)
         }
@@ -182,6 +191,7 @@ class ImportedLexiconStore(context: Context) {
 
     fun clearAll() {
         synchronized(lock) {
+            reloadFromDiskLocked()
             if (lexFile.exists()) lexFile.delete()
             val nextRev = metaPrefs.getLong(KEY_REVISION, 0L) + 1L
             loadedRevision = nextRev
@@ -205,6 +215,7 @@ class ImportedLexiconStore(context: Context) {
 
     private fun mergeEntries(incoming: List<ImportedLexEntry>) {
         synchronized(lock) {
+            reloadFromDiskLocked()
             val map = LinkedHashMap<String, ImportedLexEntry>(_index.value.size + incoming.size)
             for (e in _index.value.entries) {
                 map["${e.pinyin}\u0000${e.word}"] = e
@@ -361,6 +372,8 @@ class ImportedLexiconStore(context: Context) {
     }
 
     companion object {
+        private val PROCESS_LOCK = Any()
+
         private const val TAG = "ImportedLexiconStore"
         private const val FILE_NAME = "zhijian_imported_lexicon.tsv"
         // AGP/AAPT2 decompresses .gz assets and strips the .gz suffix during mergeAssets.
