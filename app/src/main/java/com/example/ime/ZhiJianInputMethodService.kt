@@ -461,8 +461,14 @@ class ZhiJianInputMethodService : InputMethodService() {
                             currentInputConnection?.performContextMenuAction(android.R.id.selectAll)
                             publishComposeKeyboardState()
                         },
-                        onCopy = ::performCopyAction,
-                        onCut = ::performCutAction,
+                        onCopy = {
+                            performCopyAction()
+                            mainHandler.postDelayed({ publishComposeKeyboardState() }, 180L)
+                        },
+                        onCut = {
+                            performCutAction()
+                            mainHandler.postDelayed({ publishComposeKeyboardState() }, 180L)
+                        },
                         emojiKaomojiSnapshot = composeEmoji.value,
                         isEmojiUpdating = composeEmojiUpdating.value,
                         onOpenEmoji = {
@@ -2713,6 +2719,7 @@ class ZhiJianInputMethodService : InputMethodService() {
                 }
             } finally {
                 isEmojiUpdating = false
+                publishComposeKeyboardState()
                 if (isEmojiMode) refreshKeyboardColorsAndKeys()
             }
         }
