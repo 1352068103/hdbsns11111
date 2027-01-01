@@ -67,16 +67,34 @@ data class ImportedLexiconIndex(
  */
 object RimeDictParser {
 
-    private val charToPrimaryPinyin: Map<Char, String> by lazy {
-        val map = HashMap<Char, String>(4096)
+    // Keep every observed pronunciation. Picking the first syllable silently creates
+    // wrong dictionary entries for polyphonic characters (重、行、长、乐、转...).
+    private val charToPinyinCandidates: Map<Char, Set<String>> by lazy {
+        val map = HashMap<Char, MutableSet<String>>(4096)
         for ((syllable, chars) in FullPinyinSyllables.map) {
-            for (c in chars) {
-                val ch = c.firstOrNull() ?: continue
-                map.putIfAbsent(ch, syllable)
+            for (word in chars) {
+                val ch = word.firstOrNull() ?: continue
+                map.getOrPut(ch) { linkedSetOf() }.add(syllable)
             }
         }
-        map
+        map.mapValues { (_, values) -> values.toSet() }
     }
+
+    // Phrase-level readings override character ambiguity. Unknown polyphonic phrases
+    // are not guessed during plain word-list import.
+    private val knownPhrasePinyin = mapOf(
+        "重庆" to "chongqing",
+        "银行" to "yinhang",
+        "行为" to "xingwei",
+        "音乐" to "yinyue",
+        "长大" to "zhangda",
+        "长度" to "changdu",
+        "重复" to "chongfu",
+        "重要" to "zhongyao",
+        "重新" to "chongxin",
+        "角色" to "juese",
+        "转身离开" to "zhuanshenlikai",
+    )
 
     fun parse(rawContent: String, sourceTag: String = "导入词库", maxEntries: Int = 60_000): List<ImportedLexEntry> {
         if (rawContent.isBlank()) return emptyList()
@@ -270,10 +288,14 @@ object RimeDictParser {
     }
 
     fun inferPinyinForChinese(text: String): String {
+        if (text.isBlank()) return ""
+        knownPhrasePinyin[text]?.let { return it }
         val parts = ArrayList<String>(text.length)
         for (ch in text) {
-            val py = charToPrimaryPinyin[ch] ?: return ""
-            parts.add(py)
+            val pronunciations = charToPinyinCandidates[ch] ?: return ""
+            // A character-only dictionary cannot safely decide a polyphonic reading.
+            if (pronunciations.size != 1) return ""
+            parts.add(pronunciations.first())
         }
         return parts.joinToString("")
     }
