@@ -467,7 +467,13 @@ fun TactileComposeKeyboard(
                     textSizeSp = 14f,
                     onClick = {
                         tapHaptic()
-                        onToggleSymbols()
+                        if (layoutMode == KeyboardLayoutMode.SYMBOLS) {
+                            showMoreSymbols = false
+                            onToggleSymbols()
+                        } else {
+                            showMoreSymbols = true
+                            onToggleSymbols()
+                        }
                     },
                     modifier = Modifier
                         .weight(1.22f)
