@@ -30,6 +30,13 @@ class SmartTypingEngineTest {
     }
 
     @Test
+    fun elongatedWInputCorrectsToCryingInterjection() {
+        val candidates = SmartTypingEngine.getChineseCandidates("wwwwwu", emptyMap(), prefs)
+        assertEquals("呜呜呜", candidates.first().text)
+        assertTrue(candidates.first().isAutoFixed)
+    }
+
+    @Test
     fun builtInInitialsProduceChineseCandidatesForShortInput() {
         val cases = mapOf(
             "nhm" to "你好吗",
