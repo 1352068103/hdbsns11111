@@ -524,7 +524,7 @@ fun TactileComposeKeyboard(
             // Bottom control row with wider, easier-to-hit buttons (no unused 9-key button)
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(keyGap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val bottomRowHeight = (keyHeight - 2.dp).coerceAtLeast(if (allowCompactFloor) 32.dp else 48.dp)
@@ -545,7 +545,7 @@ fun TactileComposeKeyboard(
                         }
                     },
                     modifier = Modifier
-                        .weight(1.22f)
+                        .weight(1.22f / prefs.keyWidthScale)
                         .testTag("key_symbols"),
                     contentDesc = stringResource(R.string.cd_switch_symbol),
                 )
@@ -563,7 +563,7 @@ fun TactileComposeKeyboard(
                             showMoreSymbols = false
                         },
                         modifier = Modifier
-                            .weight(1.12f)
+                            .weight(1.12f / prefs.keyWidthScale)
                             .testTag("key_back_to_numpad"),
                         contentDesc = "九宫格数字键盘",
                     )
@@ -596,7 +596,7 @@ fun TactileComposeKeyboard(
                         onSpace()
                     },
                     modifier = Modifier
-                        .weight(4.20f)
+                        .weight(4.20f * prefs.keyWidthScale)
                         .testTag("key_space"),
                     contentDesc = stringResource(R.string.cd_space),
                 )
@@ -619,7 +619,7 @@ fun TactileComposeKeyboard(
                         onKeyPress(periodChar)
                     },
                     modifier = Modifier
-                        .weight(1.0f)
+                        .weight(1.0f / prefs.keyWidthScale)
                         .testTag("key_comma"),
                 )
 
@@ -634,7 +634,7 @@ fun TactileComposeKeyboard(
                         onEnter()
                     },
                     modifier = Modifier
-                        .weight(1.46f)
+                        .weight(1.46f / prefs.keyWidthScale)
                         .testTag("key_enter"),
                     contentDesc = stringResource(R.string.cd_enter),
                 )
