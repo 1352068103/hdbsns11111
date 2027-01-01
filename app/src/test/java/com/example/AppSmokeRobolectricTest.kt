@@ -13,6 +13,7 @@ import com.example.data.LocalSecretCipher
 import com.example.data.NovelPrefsStore
 import com.example.data.PrefsManager
 import com.example.data.WordFrequencyStore
+import com.example.engine.WordFreqEntry
 import com.example.ime.ZhiJianInputMethodService
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
