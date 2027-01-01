@@ -1040,17 +1040,41 @@ private fun SymbolKeysSection(
     onKeyPress: (String) -> Unit,
     onBackspace: () -> Unit,
 ) {
-    val rows = listOf(
-        listOf("，", "。", "！", "？", "：", "；", "、", "“”", "‘’", "@"),
-        listOf("（）", "【】", "♡", "-", "_", "/", "+", "=", "*", "%"),
-        listOf("~", "￥", "$", "&", "^", "[]", "{}", "……", "——"),
+    val categories = listOf(
+        "常用" to listOf("，", "。", "！", "？", "：", "；", "、", "…", "—", "·", "“”", "‘’", "（）", "【】", "《》", "「」", "『』", "～", "＠", "＃"),
+        "数学" to listOf("+", "−", "×", "÷", "=", "≠", "≈", "<", ">", "≤", "≥", "±", "%", "‰", "√", "∞", "π", "^", "∑", "∫"),
+        "括号" to listOf("(", ")", "[", "]", "{", "}", "<", ">", "（）", "【】", "《》", "「」", "『』", "〔〕", "〖〗", "〈〉", "﹝﹞", "⟨⟩", "⟦⟧", "⦅⦆"),
+        "货币" to listOf("¥", "$", "€", "£", "₽", "₩", "₹", "¢", "₫", "₱", "฿", "₴", "₦", "₡", "₲", "₵", "₸", "₪", "₭", "₮"),
+        "特殊" to listOf("@", "#", "&", "*", "_", "-", "/", "\\", "|", "~", "`", "•", "◦", "★", "☆", "♡", "♥", "→", "←", "↑", "↓", "✓", "✕", "※"),
     )
+    var selectedCategory by remember { mutableStateOf(0) }
+    val symbols = categories[selectedCategory].second
 
     Column(verticalArrangement = Arrangement.spacedBy(rowGap)) {
-        rows.forEachIndexed { rowIdx, keys ->
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            categories.forEachIndexed { index, category ->
+                Text(
+                    text = category.first,
+                    color = if (selectedCategory == index) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selectedCategory == index) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                        .clickable { selectedCategory = index }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .testTag("symbol_category_$index"),
+                )
+            }
+        }
+        symbols.chunked(10).forEachIndexed { rowIdx, keys ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 keys.forEach { sym ->
                     MechanicalKey(
@@ -1062,7 +1086,7 @@ private fun SymbolKeysSection(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                if (rowIdx == rows.lastIndex) {
+                if (rowIdx == 1) {
                     MechanicalKey(
                         label = "",
                         icon = Icons.AutoMirrored.Filled.Backspace,
@@ -1071,7 +1095,7 @@ private fun SymbolKeysSection(
                         isFunction = true,
                         repeatOnHold = true,
                         onClick = onBackspace,
-                        modifier = Modifier.weight(1.35f),
+                        modifier = Modifier.weight(1.15f),
                         contentDesc = stringResource(R.string.cd_backspace),
                     )
                 }
