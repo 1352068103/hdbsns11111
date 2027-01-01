@@ -36,7 +36,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.LibraryBooks
+import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Speed
@@ -235,7 +235,7 @@ fun DictionaryScreen(
                 StatCard(
                     title = "扩展词条",
                     value = importedLexicon.size.toString(),
-                    icon = Icons.Filled.LibraryBooks,
+                    icon = Icons.AutoMirrored.Filled.LibraryBooks,
                     tint = MaterialTheme.colorScheme.tertiary,
                     modifier = Modifier.weight(1f),
                 )
