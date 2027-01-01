@@ -346,7 +346,7 @@ object SmartTypingEngine {
                             text = imp.word,
                             matchedInput = imp.pinyin,
                             fixHint = imp.sourceTag,
-                            score = 0.88f + (imp.pinyin.length - compactRaw.length) * 0.08f + idx * 0.025f,
+                            score = 0.88f + (imp.pinyin.length - compactRaw.length) * 0.08f - idx * 0.025f,
                         ),
                     )
                 }
@@ -443,7 +443,7 @@ object SmartTypingEngine {
                         text = imp.word,
                         matchedInput = imp.pinyin,
                         fixHint = imp.sourceTag,
-                        score = 0.88f + (imp.pinyin.length - compactRaw.length) * 0.08f + idx * 0.025f,
+                        score = 0.88f + (imp.pinyin.length - compactRaw.length) * 0.08f - idx * 0.025f,
                     ),
                 )
             }
