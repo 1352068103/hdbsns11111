@@ -12,6 +12,7 @@ import com.example.data.DomesticAiRepository
 import com.example.data.LocalSecretCipher
 import com.example.data.NovelPrefsStore
 import com.example.data.PrefsManager
+import com.example.data.WordFrequencyStore
 import com.example.ime.ZhiJianInputMethodService
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -83,6 +84,25 @@ class AppSmokeRobolectricTest {
         writerPrefs.clearApiKey(AiProvider.SILICONFLOW)
         assertFalse(writerPrefs.hasApiKey(AiProvider.SILICONFLOW))
         assertEquals("", LocalSecretCipher.decrypt("v1:invalid-corrupted-entry"))
+    }
+
+    @Test
+    fun wordFrequencyStoreMergesWritesAcrossSeparateImeAndAppInstances() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val appStore = WordFrequencyStore(app)
+        appStore.clearAll()
+        val imeStore = WordFrequencyStore(app)
+
+        appStore.recordSelection(listOf("nihao"), "你好")
+        imeStore.recordSelection(listOf("zaijian"), "再见")
+        appStore.recordSelection(listOf("nihao"), "你好")
+
+        val verifier = WordFrequencyStore(app)
+        val snapshot = verifier.getSnapshot()
+        assertEquals(2, snapshot["nihao"]?.get("你好")?.count)
+        assertEquals(1, snapshot["zaijian"]?.get("再见")?.count)
+
+        verifier.clearAll()
     }
 
     @Test
