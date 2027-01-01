@@ -15,8 +15,8 @@
 
 - 工作分支：`keyboard-rebuild`
 - 草稿 PR：[#1 重建系统输入法键盘：复用应用内 Compose 键盘](https://github.com/1352068103/hdbsns11111/pull/1)
-- 当前代码提交：`683138e916061333a2ba0083891a329ad683d23e`（Compose 状态刷新改造）
-- 上一个已完整通过 CI 的提交：`7d1be8a14af233ccf810ad44fa6ed00a9fe4d4e9`
+- 当前代码最新提交：`a819d25d2aad9141c7a5852ff4bfff95cb38e02a`（首字母候选扩容及回归测试）
+- 历史上已完整通过 CI 的提交：`8d7bc60d5e93e0fcfb605226b231559b4815273f`。它早于后续旧 View 清理，不能代表当前最新代码。
 - 不要未经验证直接合并到 `main`。
 
 ## 已完成的第一阶段改造（尚待验证）
@@ -36,25 +36,33 @@
 
 另增加了 `publishComposeKeyboardState()`，并调整 `updateCandidates()`：Compose 模式下旧的 `candidatesRow` 可能为空，因此需要在旧 View 早退之前先发布 Compose 状态，否则候选栏不会刷新。
 
-另外，`refreshKeyboardColorsAndKeys()` 已改为只调用 `publishComposeKeyboardState()`，不再尝试刷新旧 View 树。这样旧输入逻辑中仍调用该方法的入口会把状态推送给 Compose 键盘，避免切换 Emoji/剪贴板/布局后 UI 不更新。
+另外，`refreshKeyboardColorsAndKeys()` 已改为只调用 `publishComposeKeyboardState()`。旧候选栏 View 更新已从 `updateCandidates()` 删除，改为只发布 Compose 候选状态；旧 inline tune bar、候选展开 View、AI chip 和重复光标 View 任务已清理。系统 IME 的旧键盘 builder 也已删除，服务类结构中的多余右花括号已修复。
 
 **注意：尚未真机验证，不能把 CI 通过等同于输入法全部功能已验证。**
 
+## 最新重构内容
+
+- `ZhiJianInputMethodService.kt` 只保留输入法服务、输入连接、拼音候选计算、词频/词库、剪贴板/光标/Emoji 等业务逻辑，并通过 ComposeView 承载共享键盘。
+- `ComposeKeyboard.kt` 增加候选“更多”弹窗，支持查看和选择完整候选列表。
+- 符号页改为“常用、数学、括号、货币、特殊”五类，每类 20 个符号，两行显示；系统输入法与 Typing Lab 共用同一组件。
+- 单字母首字母查询的候选上限由默认 36 提高到 240，并强化了回归测试。
+- 长按退格连续删除、上滑清空草稿逻辑仍由共享 Compose 按键实现；需真机验证。
+
 ## CI 状态（每次接手都要重新检查）
 
-- Run #64：`53173076714`，对应 SHA `7d1be8a14af233ccf810ad44fa6ed00a9fe4d4e9`，已成功。
+- Run #66：`53178806272`，对应 SHA `8d7bc60d5e93e0fcfb605226b231559b4815273f`，unit tests、lint、Release APK 构建和 artifact 上传成功。
 - Run #64 的 unit tests、Android lint、Release APK 构建、APK artifact 上传全部成功。
 - 已确认 artifact：`app-release.apk`，artifact ID `18414817066`，未过期。
-- 最新代码提交 `683138e916061333a2ba0083891a329ad683d23e` 触发 Run #65：`53178750550`。
-- 最近一次检查 Run #65 仍在执行，处于 Android SDK setup 阶段；必须继续检查最终结果，不能沿用 Run #64 的成功结论替代最新提交的验证。
+- 旧 View 清理提交 `65e1cb7e42da0dfc050f7806ebe9435cbcfa4d39` 的 Run #67：`53180052269` 失败，原因是服务类多余右花括号导致 `mainHandler` unresolved；该结构错误已在后续提交修复。
+- 当前最新提交 `a819d25d2aad9141c7a5852ff4bfff95cb38e02a` 触发 Run `53181117364`，最近状态 queued。必须检查该 run 的最终结果；后续若有新提交，检查更新的 run。
 
 ## 下一步执行顺序
 
 1. 检查分支最新 SHA、PR #1 状态和最新 Actions run。
 2. 若 CI 失败，打开失败 job 的日志，按实际编译错误修复，不要猜 API。
 3. 若 CI 通过，确认 unit tests、lint、Release APK 构建和 artifact 上传均成功。
-4. 检查 Compose 键盘回调是否真的工作，尤其是候选更新、候选点击/长按、退格、符号、剪贴板、光标和 Emoji。
-5. 再逐步清理旧原生键盘 UI 构建代码和字段，避免误删仍承担输入逻辑的底层服务代码。
+4. 检查 Compose 键盘回调是否真的工作，尤其是候选更新、候选点击/长按、退格、符号分类、剪贴板、光标和 Emoji。
+5. 继续检查拼音引擎对用户举例 `x'c'mmm` 的候选输出，并针对真实复现补充测试，不要凭空猜测目标词。
 6. 检查 IME window 的底部 inset，解决多余横杠/空白；不要粗暴隐藏 Android 系统手势导航区域。
 7. 最后再做真机安装验证，确认系统输入法启用后能正常输入、候选显示、切换布局和删除。
 
