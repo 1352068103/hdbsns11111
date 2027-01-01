@@ -150,13 +150,15 @@ class WordFrequencyStore(context: Context) {
             val mutable = _table.value.mapValues { (_, inner) -> inner.toMutableMap() }.toMutableMap()
             for (pyKey in normalizedKeys) {
                 val wordMap = mutable.getOrPut(pyKey) { mutableMapOf() }
-                val prev = wordMap[cleanWord]?.count ?: 0
-                val topExisting = wordMap.values.maxOfOrNull { it.count } ?: 0
-                val targetCount = if (prev >= 2 && prev == topExisting) {
-                    prev
-                } else {
-                    maxOf(2, topExisting + 1)
-                }.coerceAtMost(MAX_COUNT_PER_WORD)
+                // Compare against other words only. Including this word in the
+                // maximum made an existing tied #1 remain tied after pinning.
+                val topOther = wordMap
+                    .filterKeys { it != cleanWord }
+                    .values
+                    .maxOfOrNull { it.count }
+                    ?: 0
+                val targetCount = maxOf(2, topOther + 1)
+                    .coerceAtMost(MAX_COUNT_PER_WORD)
                 wordMap[cleanWord] = WordFreqEntry(count = targetCount, lastUsedSeq = nextSeq)
             }
             trimIfOversized(mutable)
