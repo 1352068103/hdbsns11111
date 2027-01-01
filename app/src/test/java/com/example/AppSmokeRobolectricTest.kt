@@ -724,7 +724,8 @@ class AppSmokeRobolectricTest {
         assertTrue(fresh.getSnapshot().entries.any { it.word == "乙词" })
 
         // Deletion must also operate on the latest disk snapshot, not a stale instance.
-        storeA.removeEntry("jia ci", "甲词")
+        val importedA = storeA.getSnapshot().entries.single { it.word == "甲词" }
+        storeA.removeEntry(importedA.pinyin, importedA.word)
         assertEquals(1, storeB.importRawText("丙词\tbing ci\t700", "并发来源C"))
 
         fresh = com.example.data.ImportedLexiconStore(app)
