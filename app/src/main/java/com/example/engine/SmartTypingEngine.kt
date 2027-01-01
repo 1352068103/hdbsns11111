@@ -213,22 +213,6 @@ object SmartTypingEngine {
                     )
                 }
             }
-            if (importedLexicon.size > 0) {
-                importedLexicon.entries.forEach { entry ->
-                    if (!entry.pinyin.startsWith(initial)) return@forEach
-                    val firstChar = entry.word.firstOrNull() ?: return@forEach
-                    if (firstChar in '\\u4e00'..'\\u9fff') {
-                        addCandidate(
-                            CandidateItem(
-                                text = firstChar.toString(),
-                                matchedInput = raw,
-                                fixHint = "首字母词库",
-                                score = 1.20f,
-                            ),
-                        )
-                    }
-                }
-            }
         }
 
         // 2. T9 9-key numeric matching
