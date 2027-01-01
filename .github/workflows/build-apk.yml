@@ -39,18 +39,10 @@ jobs:
         with:
           add-job-summary: never
 
-      - name: Generate temporary debug signing key
+      - name: Restore fixed debug signing key
         run: |
-          keytool -genkeypair -v \
-            -keystore debug.keystore \
-            -storetype JKS \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=ZhiJian,O=ZhiJian,C=JP"
+          test -s debug.keystore.base64
+          base64 --decode debug.keystore.base64 > debug.keystore
           keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey
 
       - name: Run unit tests
