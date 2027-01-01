@@ -891,6 +891,10 @@ object PinyinLexicon {
         'r' to listOf("人", "让", "如", "然", "日", "入", "认", "热", "软", "容"),
         'y' to listOf("有", "也", "一", "要", "用", "又", "样", "因", "已", "以"),
         'w' to listOf("我", "为", "问", "完", "晚", "忘", "外", "无", "位", "万"),
+        // Zero-initial syllables are valid Mandarin too; keep them available on one-key input.
+        'a' to listOf("啊", "阿", "爱", "按", "安", "哎", "矮", "暗", "岸", "唉"),
+        'e' to listOf("呃", "额", "饿", "而", "儿", "二", "嗯", "恩", "耳", "尔"),
+        'o' to listOf("哦", "喔", "噢", "欧", "偶", "藕", "呕", "鸥", "殴", "沤"),
     )
 
     // Contextual bigram / trigram next-word suggestions
