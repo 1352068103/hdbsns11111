@@ -21,7 +21,10 @@ class WordFrequencyStore(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private val lock = Any()
+    // Main app and IME may own separate store instances in the same process.
+    // A process-wide lock plus a fresh SharedPreferences read prevents stale snapshots
+    // from overwriting each other's learned selections.
+    private val lock = PROCESS_LOCK
     private var monotonicSeq: Long = 0L
     private var lastLoadedRaw: String? = null
 
@@ -75,6 +78,18 @@ class WordFrequencyStore(context: Context) {
         }
     }
 
+    /** Refresh this instance before a write so another IME/app store instance's
+     * latest update is included in the next snapshot.
+     */
+    private fun refreshLatestLocked() {
+        val raw = prefs.getString(KEY_FREQ_JSON, null)
+        if (raw == lastLoadedRaw) return
+        val (seq, parsed) = parseJson(raw)
+        monotonicSeq = maxOf(monotonicSeq, seq)
+        lastLoadedRaw = raw
+        _table.value = parsed
+    }
+
     private fun reloadIfChanged() {
         synchronized(lock) {
             val raw = prefs.getString(KEY_FREQ_JSON, null)
@@ -99,6 +114,7 @@ class WordFrequencyStore(context: Context) {
         if (normalizedKeys.isEmpty()) return
 
         synchronized(lock) {
+            refreshLatestLocked()
             val nextSeq = maxOf(System.currentTimeMillis(), monotonicSeq + 1L)
             monotonicSeq = nextSeq
 
@@ -181,6 +197,7 @@ class WordFrequencyStore(context: Context) {
         if (key.isEmpty() || cleanWord.isEmpty()) return
 
         synchronized(lock) {
+            refreshLatestLocked()
             val mutable = _table.value.mapValues { (_, inner) -> inner.toMutableMap() }.toMutableMap()
             val inner = mutable[key] ?: return
             if (inner.remove(cleanWord) != null) {
@@ -291,6 +308,7 @@ class WordFrequencyStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "zhijian_word_freq"
         private const val KEY_FREQ_JSON = "freq_table_v1"
+        private val PROCESS_LOCK = Any()
         private const val MAX_TOTAL_ENTRIES = 2500
         private const val MAX_COUNT_PER_WORD = 100000
     }
