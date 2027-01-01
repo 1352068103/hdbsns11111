@@ -35,8 +35,12 @@ data class ImportedLexiconIndex(
         if (prefix.length < 2 || limit <= 0) return emptyList()
         return byPinyin.asSequence()
             .filter { (pinyin, _) -> pinyin.startsWith(prefix) && pinyin.length > prefix.length }
-            .sortedBy { it.key }
             .flatMap { it.value.asSequence() }
+            .sortedWith(
+                compareByDescending<ImportedLexEntry> { it.weight }
+                    .thenBy { it.pinyin }
+                    .thenBy { it.word },
+            )
             .take(limit)
             .toList()
     }
