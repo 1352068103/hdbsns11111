@@ -15,6 +15,7 @@ import com.example.data.PrefsManager
 import com.example.data.WordFrequencyStore
 import com.example.engine.WordFreqEntry
 import com.example.ime.ZhiJianInputMethodService
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -717,7 +718,7 @@ class AppSmokeRobolectricTest {
         val prefs = app.getSharedPreferences("zhijian_imported_meta", android.content.Context.MODE_PRIVATE)
         val wasSeeded = prefs.getBoolean("seeded_v2_bundled", false)
         val originalBytes = if (lexFile.exists()) lexFile.readBytes() else null
-        val expectedBytes = originalBytes ?: "恢复词\\thui fu ci\\t hf c\\t483\\t700\\t恢复测试\\n".toByteArray(Charsets.UTF_8)
+        val expectedBytes = originalBytes ?: "恢复词\thui fu ci\thf c\t483\t700\t恢复测试\n".toByteArray(Charsets.UTF_8)
 
         try {
             backupFile.writeBytes(expectedBytes)
