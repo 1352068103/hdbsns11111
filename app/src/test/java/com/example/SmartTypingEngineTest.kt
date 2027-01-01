@@ -298,6 +298,13 @@ class SmartTypingEngineTest {
         val index = com.example.engine.ImportedLexiconIndex.fromEntries(parsed)
         assertEquals("你好世界", index.findPinyinPrefix("nihao").first().word)
         assertTrue(index.findPinyinPrefix("nihaoshijie").isEmpty())
+        val rankedPrefixIndex = com.example.engine.ImportedLexiconIndex.fromEntries(
+            listOf(
+                com.example.engine.ImportedLexEntry("低权重词", "nihaodi", "nhd", "64423", 10),
+                com.example.engine.ImportedLexEntry("高权重词", "nihaogao", "nhg", "64426", 900),
+            ),
+        )
+        assertEquals("高权重词", rankedPrefixIndex.findPinyinPrefix("nihao").first().word)
 
         // Full pinyin lookup
         val fullPy = SmartTypingEngine.getChineseCandidates(
