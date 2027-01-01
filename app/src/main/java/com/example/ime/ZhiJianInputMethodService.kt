@@ -128,28 +128,7 @@ class ZhiJianInputMethodService : InputMethodService() {
     private var isInternalComposingUpdate = false
     private var lastCommittedText = ""
 
-    private var rootLayout: LinearLayout? = null
-    private var composingBarView: LinearLayout? = null
-    private var topBarView: LinearLayout? = null
-    private var composingLabel: TextView? = null
-    private var splitChipView: TextView? = null
-    private var t9ChipView: TextView? = null
-    private var quickToolRow: LinearLayout? = null
-    private var quickEmojiChip: TextView? = null
-    private var quickClipChip: TextView? = null
-    private var quickPasteChip: TextView? = null
-    private var quickCopyChip: TextView? = null
-    private var quickEditChip: TextView? = null
-    private var candidatesScroll: HorizontalScrollView? = null
-    private var candidatesRow: LinearLayout? = null
-    private var aiChipView: TextView? = null
-    private var candidatesMoreView: TextView? = null
-    private var keyboardBody: LinearLayout? = null
-    private var navBarBottomInsetPx = 0
-    private var navBarLeftInsetPx = 0
-    private var navBarRightInsetPx = 0
 
-}
 
     private var repeatKeyCode: Int? = null
     private val repeatKeyRunnable = object : Runnable {
@@ -203,7 +182,6 @@ class ZhiJianInputMethodService : InputMethodService() {
         }
         refreshKeyboardColorsAndKeys()
         updateCandidates()
-        rootLayout?.let { ViewCompat.requestApplyInsets(it) }
     }
 
     override fun onUpdateSelection(
@@ -914,85 +892,7 @@ class ZhiJianInputMethodService : InputMethodService() {
     }
 
     private fun updateCandidates() {
-        val raw = composingBuffer.toString()
-        val items = computeCurrentCandidates()
-        publishComposeKeyboardState(items)
-        val dark = isDarkMode()
-        composingLabel?.apply {
-            if (raw.isNotEmpty()) {
-                visibility = View.VISIBLE
-                text = raw
-                setTextColor(if (dark) Color.parseColor("#93C5FD") else Color.parseColor("#2563EB"))
-            } else {
-                visibility = View.GONE
-            }
-        }
-        quickToolRow?.visibility = if (raw.isEmpty()) View.VISIBLE else View.GONE
-        // Segmentation now has a full-size dedicated keyboard key.
-        // Keep the composing strip uncluttered and avoid a tiny duplicate target.
-        splitChipView?.visibility = View.GONE
-
-        val row = candidatesRow ?: return
-        row.removeAllViews()
-        candidatesScroll?.scrollTo(0, 0)
-
-        val chipBg = if (dark) Color.parseColor("#1E293B") else Color.WHITE
-        val chipFixedBg = if (dark) Color.parseColor("#4A2008") else Color.parseColor("#FFEDD5")
-        val chipFixedText = if (dark) Color.parseColor("#FED7AA") else Color.parseColor("#9A3412")
-        val chipText = if (dark) Color.parseColor("#F1F5F9") else Color.parseColor("#0F172A")
-        val accentText = if (dark) Color.parseColor("#60A5FA") else Color.parseColor("#2563EB")
-
-        candidatesMoreView?.visibility = if (raw.isNotEmpty() && items.size > 3) View.VISIBLE else View.GONE
-        candidatesMoreView?.apply {
-            val moreBg = if (dark) Color.parseColor("#334155") else Color.parseColor("#DBEAFE")
-            background = GradientDrawable().apply {
-                setColor(moreBg)
-                cornerRadius = dp(14f).toFloat()
-            }
-            setTextColor(if (dark) Color.parseColor("#BFDBFE") else Color.parseColor("#1D4ED8"))
-            contentDescription = "展开全部候选字"
-        }
-        items.forEachIndexed { idx, item ->
-            val label = if (item.isAutoFixed && !item.fixHint.isNullOrBlank()) {
-                "${item.text}·改"
-            } else item.text
-
-            val tv = TextView(this).apply {
-                text = label
-                textSize = 15f
-                typeface = if (idx == 0) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                val isEmailChip = item.isPrediction && item.text.startsWith("@")
-                setTextColor(
-                    when {
-                        item.isAutoFixed -> chipFixedText
-                        isEmailChip || (idx == 0 && raw.isNotEmpty()) -> accentText
-                        else -> chipText
-                    },
-                )
-                gravity = Gravity.CENTER
-                setPadding(dp(14f), dp(4f), dp(14f), dp(4f))
-                background = GradientDrawable().apply {
-                    setColor(if (item.isAutoFixed) chipFixedBg else chipBg)
-                    cornerRadius = dp(18f).toFloat()
-                }
-                setOnClickListener {
-                    performHaptic(this)
-                    commitCandidate(item)
-                }
-                if (!item.isPrediction && item.score < 90f && raw.isNotEmpty()) {
-                    setOnLongClickListener {
-                        performHaptic(this)
-                        showInlineCandidateTuneBar(raw, item)
-                        true
-                    }
-                }
-            }
-            val lp = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(38f),
-            ).apply { marginEnd = dp(6f) }
-            row.addView(tv, lp)
-        }
+        publishComposeKeyboardState(computeCurrentCandidates())
     }
 
     private fun showExpandedCandidates() {
@@ -1011,7 +911,6 @@ class ZhiJianInputMethodService : InputMethodService() {
             .setTitle("选择候选字")
             .setItems(labels) { _, which ->
                 items.getOrNull(which)?.let { candidate ->
-                    candidatesMoreView?.let { performHaptic(it) }
                     commitCandidate(candidate)
                 }
             }
@@ -1041,57 +940,6 @@ class ZhiJianInputMethodService : InputMethodService() {
             .show()
     }
 
-    private fun showInlineCandidateTuneBar(raw: String, item: CandidateItem) {
-        val row = candidatesRow ?: return
-        row.removeAllViews()
-        candidatesScroll?.scrollTo(0, 0)
-        val dark = isDarkMode()
-        val pinBg = if (dark) Color.parseColor("#1D4ED8") else Color.parseColor("#2563EB")
-        val blockBg = if (dark) Color.parseColor("#7F1D1D") else Color.parseColor("#FEE2E2")
-        val blockText = if (dark) Color.parseColor("#FECACA") else Color.parseColor("#991B1B")
-        val cancelBg = if (dark) Color.parseColor("#1E293B") else Color.WHITE
-        val cancelText = if (dark) Color.parseColor("#E2E8F0") else Color.parseColor("#334155")
-        val keys = SmartTypingEngine.resolveFrequencyKeys(raw, item)
-
-        fun addChip(label: String, bg: Int, fg: Int, onClick: () -> Unit) {
-            val chip = TextView(this).apply {
-                text = label
-                textSize = 13f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(fg)
-                gravity = Gravity.CENTER
-                setPadding(dp(12f), dp(4f), dp(12f), dp(4f))
-                background = GradientDrawable().apply {
-                    setColor(bg)
-                    cornerRadius = dp(16f).toFloat()
-                }
-                setOnClickListener {
-                    performHaptic(this)
-                    onClick()
-                }
-            }
-            val lp = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(34f),
-            ).apply { marginEnd = dp(6f) }
-            row.addView(chip, lp)
-        }
-
-        addChip("置顶「${item.text}」", pinBg, Color.WHITE) {
-            if (keys.isNotEmpty()) wordFrequencyStore.pinWord(keys, item.text)
-            Toast.makeText(this, "已将「${item.text}」设为首选置顶", Toast.LENGTH_SHORT).show()
-            updateCandidates()
-        }
-        addChip("屏蔽「${item.text}」", blockBg, blockText) {
-            if (keys.isNotEmpty()) wordFrequencyStore.suppressWord(keys, item.text)
-            Toast.makeText(this, "已屏蔽「${item.text}」，可在 词库→词频 恢复", Toast.LENGTH_SHORT).show()
-            updateCandidates()
-        }
-        addChip("取消", cancelBg, cancelText) {
-            updateCandidates()
-        }
-    }
-
     private fun triggerAiCorrectionOnCursor() {
         if (isPasswordField) return
         val ic = currentInputConnection ?: return
@@ -1103,7 +951,6 @@ class ZhiJianInputMethodService : InputMethodService() {
         }
 
         aiJob?.cancel()
-        aiChipView?.text = "纠错中…"
         aiJob = serviceScope.launch {
             try {
                 val result = aiRepository.correctText(combined)
@@ -1162,7 +1009,6 @@ class ZhiJianInputMethodService : InputMethodService() {
                     Toast.LENGTH_LONG,
                 ).show()
             } finally {
-                aiChipView?.text = "✨ AI纠错"
                 updateCandidates()
             }
         }
