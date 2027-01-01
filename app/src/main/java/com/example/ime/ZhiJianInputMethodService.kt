@@ -1684,13 +1684,23 @@ class ZhiJianInputMethodService : InputMethodService() {
     }
 
     private fun clearComposingBuffer() {
-        if (composingBuffer.isEmpty()) return
+        val composingLength = composingBuffer.length
+        val committedLength = lastCommittedText.length
+        if (composingLength == 0 && committedLength == 0) return
+
         composingBuffer.clear()
         clearPendingAutoPhrase()
         isInternalComposingUpdate = true
         try {
-            currentInputConnection?.setComposingText("", 1)
-            currentInputConnection?.finishComposingText()
+            val ic = currentInputConnection
+            ic?.setComposingText("", 1)
+            ic?.finishComposingText()
+            // Remove text committed by this IME session as well as the active pinyin draft.
+            // Keep the deletion bounded to text tracked by this service.
+            if (committedLength > 0) {
+                ic?.deleteSurroundingText(committedLength, 0)
+            }
+            lastCommittedText = ""
         } finally {
             isInternalComposingUpdate = false
         }
