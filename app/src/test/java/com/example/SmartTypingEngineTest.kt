@@ -513,6 +513,64 @@ class SmartTypingEngineTest {
         }
     }
     @Test
+    fun expandedPolyphonicPhraseReadingsCoverCommonWords() {
+        val readings = mapOf(
+            "重庆市" to "chongqingshi",
+            "重新开始" to "chongxinkaishi",
+            "银行家" to "yinhangjia",
+            "行业" to "hangye",
+            "旅行" to "lvxing",
+            "成长" to "chengzhang",
+            "校长" to "xiaozhang",
+            "乐器" to "yueqi",
+            "快乐" to "kuaile",
+            "薄荷" to "bohe",
+            "处理" to "chuli",
+            "给予" to "jiyu",
+            "给力" to "geili",
+            "还钱" to "huanqian",
+            "还是" to "haishi",
+            "参差" to "cenci",
+            "人参" to "renshen",
+            "便宜" to "pianyi",
+            "方便" to "fangbian",
+            "数字" to "shuzi",
+            "着急" to "zhaoji",
+            "着重" to "zhuozhong",
+            "朝阳" to "chaoyang",
+            "朝气" to "zhaoqi",
+            "厦门" to "xiamen",
+            "强迫" to "qiangpo",
+            "倔强" to "juejiang",
+            "出差" to "chuchai",
+            "差使" to "chaishi",
+            "落枕" to "laozhen",
+            "藏起来" to "cangqilai",
+        )
+        readings.forEach { (word, expected) ->
+            assertEquals("Incorrect phrase reading for $word", expected, com.example.engine.RimeDictParser.inferPinyinForChinese(word))
+        }
+    }
+
+    @Test
+    fun plainWordListImportBuildsInitialsFromResolvedPhrasePinyin() {
+        val parsed = com.example.engine.RimeDictParser.parse(
+            "重庆\\n银行\\n旅行\\n厦门\\n",
+            sourceTag = "test",
+        )
+        val byWord = parsed.associateBy { it.word }
+        assertEquals("chongqing", byWord["重庆"]?.pinyin)
+        assertEquals("cq", byWord["重庆"]?.initials)
+        assertEquals("yinhang", byWord["银行"]?.pinyin)
+        assertEquals("yh", byWord["银行"]?.initials)
+        assertEquals("lvxing", byWord["旅行"]?.pinyin)
+        assertEquals("lx", byWord["旅行"]?.initials)
+        assertEquals("xiamen", byWord["厦门"]?.pinyin)
+        assertEquals("xm", byWord["厦门"]?.initials)
+        assertFalse(parsed.any { it.word == "重" })
+    }
+
+    @Test
     fun plainWordListImportDoesNotGuessPolyphonicReadings() {
         assertEquals("chongqing", com.example.engine.RimeDictParser.inferPinyinForChinese("重庆"))
         assertEquals("yinhang", com.example.engine.RimeDictParser.inferPinyinForChinese("银行"))
