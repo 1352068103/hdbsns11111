@@ -1930,6 +1930,8 @@ class ZhiJianInputMethodService : InputMethodService() {
 
     private fun updateCandidates() {
         val raw = composingBuffer.toString()
+        val items = computeCurrentCandidates()
+        publishComposeKeyboardState(items)
         val dark = isDarkMode()
         composingLabel?.apply {
             if (raw.isNotEmpty()) {
@@ -1955,8 +1957,6 @@ class ZhiJianInputMethodService : InputMethodService() {
         val chipText = if (dark) Color.parseColor("#F1F5F9") else Color.parseColor("#0F172A")
         val accentText = if (dark) Color.parseColor("#60A5FA") else Color.parseColor("#2563EB")
 
-        val items = computeCurrentCandidates()
-        publishComposeKeyboardState(items)
         candidatesMoreView?.visibility = if (raw.isNotEmpty() && items.size > 3) View.VISIBLE else View.GONE
         candidatesMoreView?.apply {
             val moreBg = if (dark) Color.parseColor("#334155") else Color.parseColor("#DBEAFE")
