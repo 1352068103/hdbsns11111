@@ -1409,16 +1409,39 @@ class ZhiJianInputMethodService : InputMethodService() {
             onBackspace()
         }
         view.setOnClickListener(null)
+        var downY = 0f
+        var swipedUp = false
+        val clearSwipeThresholdPx = dp(30f).toFloat()
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    downY = event.rawY
+                    swipedUp = false
                     performHaptic(v)
                     onBackspace()
                     startRepeatDelete()
                     true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = downY - event.rawY
+                    if (!swipedUp && dy >= clearSwipeThresholdPx) {
+                        swipedUp = true
+                        stopRepeatDelete()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
                     stopRepeatDelete()
+                    if (swipedUp) {
+                        performHaptic(v)
+                        clearComposingBuffer()
+                    }
+                    swipedUp = false
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    stopRepeatDelete()
+                    swipedUp = false
                     true
                 }
                 else -> false
@@ -1583,6 +1606,20 @@ class ZhiJianInputMethodService : InputMethodService() {
             }
         }
         commitTextDirect(punct)
+    }
+
+    private fun clearComposingBuffer() {
+        if (composingBuffer.isEmpty()) return
+        composingBuffer.clear()
+        clearPendingAutoPhrase()
+        isInternalComposingUpdate = true
+        try {
+            currentInputConnection?.setComposingText("", 1)
+            currentInputConnection?.finishComposingText()
+        } finally {
+            isInternalComposingUpdate = false
+        }
+        updateCandidates()
     }
 
     private fun onBackspace() {
