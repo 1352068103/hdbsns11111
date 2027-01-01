@@ -10,6 +10,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,10 +31,12 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.KeyboardCapslock
 import androidx.compose.material.icons.filled.SpaceBar
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -158,6 +162,7 @@ fun TactileComposeKeyboard(
     ) {
         val candidateScrollState = rememberScrollState()
         var showMoreSymbols by remember { mutableStateOf(false) }
+        var showAllCandidates by remember { mutableStateOf(false) }
         LaunchedEffect(layoutMode) {
             if (layoutMode != KeyboardLayoutMode.SYMBOLS) {
                 showMoreSymbols = false
@@ -165,6 +170,38 @@ fun TactileComposeKeyboard(
         }
         LaunchedEffect(composingBuffer) {
             candidateScrollState.scrollTo(0)
+        }
+        if (showAllCandidates) {
+            AlertDialog(
+                onDismissRequest = { showAllCandidates = false },
+                title = { Text("选择候选字") },
+                text = {
+                    Column(
+                        modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        candidates.forEach { item ->
+                            Text(
+                                text = if (item.isAutoFixed && !item.fixHint.isNullOrBlank()) "\u0024{item.text}·改" else item.text,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        showAllCandidates = false
+                                        tapHaptic()
+                                        onCandidateClick(item)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag("candidate_more_item"),
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showAllCandidates = false }) { Text("关闭") }
+                },
+            )
         }
 
         // Row 1: Pinyin composing readout OR quick utility strip (clipboard / paste / copy / cursor arrows)
@@ -260,7 +297,18 @@ fun TactileComposeKeyboard(
                     }
                 }
             }
-            // The full-size bottom-left key handles pinyin segmentation; no tiny duplicate chip here.
+            if (composingBuffer.isNotEmpty() && candidates.size > 3) {
+                Text(
+                    text = "更多",
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showAllCandidates = true }
+                        .padding(horizontal = 9.dp, vertical = 8.dp)
+                        .testTag("candidate_more"),
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(3.dp))
