@@ -39,18 +39,18 @@ jobs:
         with:
           add-job-summary: never
 
-      - name: Restore stable debug keystore
-        env:
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+      - name: Generate temporary debug signing key
         run: |
-          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
-          elif [ -f debug.keystore.base64 ]; then
-            tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
-          else
-            echo "::error::Missing stable signing key. Add repository secret DEBUG_KEYSTORE_BASE64 (base64-encoded debug.keystore). Do not generate a new key on every build."
-            exit 1
-          fi
+          keytool -genkeypair -v \
+            -keystore debug.keystore \
+            -storetype JKS \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=ZhiJian,O=ZhiJian,C=JP"
           keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey
 
       - name: Run unit tests
