@@ -264,7 +264,7 @@ object SmartTypingEngine {
                     )
                 }
             }
-            return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = true, maxResults = if (isSingleInitialLookup) maxOf(maxResults, 120) else maxResults)
+            return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = true, maxResults = if (isSingleInitialLookup) maxOf(maxResults, 240) else maxResults)
         }
 
         val dp = computeDpPaths(raw, importedLexicon)
@@ -342,7 +342,7 @@ object SmartTypingEngine {
             }
 
             addCandidate(CandidateItem(text = rawBuffer, matchedInput = rawBuffer, score = 99f))
-            return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = false, maxResults = maxResults)
+            return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = false, maxResults = if (isSingleInitialLookup) maxOf(maxResults, 240) else maxResults)
         }
 
         val compactRaw = raw.replace("'", "")
