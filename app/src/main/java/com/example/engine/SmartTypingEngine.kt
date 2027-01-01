@@ -180,8 +180,10 @@ object SmartTypingEngine {
         // Offer one-key Chinese candidates before exact-syllable early returns.
         // Zero-initial vowels (a/e/o) also have exact syllable entries, so the
         // later fallback would otherwise never run for those keys.
-        if (!isT9 && raw.length == 1 && raw[0] in PinyinLexicon.singleInitialChars) {
-            PinyinLexicon.singleInitialChars[raw[0]].orEmpty().forEachIndexed { idx, ch ->
+        val isSingleInitialLookup = !isT9 && raw.length == 1 && raw[0] in 'a'..'z'
+        if (isSingleInitialLookup) {
+            val initial = raw[0]
+            PinyinLexicon.singleInitialChars[initial].orEmpty().forEachIndexed { idx, ch ->
                 addCandidate(
                     CandidateItem(
                         text = ch,
@@ -190,6 +192,42 @@ object SmartTypingEngine {
                         score = 0.72f + idx * 0.04f,
                     ),
                 )
+            }
+
+            // Expand beyond the small hand-picked starter list: collect every
+            // distinct first Chinese character found in lexicon entries whose
+            // Pinyin syllable starts with this letter.
+            var expandedIndex = 0
+            for (entry in PinyinLexicon.entries) {
+                if (!entry.pinyin.startsWith(initial)) continue
+                for (word in entry.words) {
+                    val firstChar = word.firstOrNull() ?: continue
+                    if (firstChar !in '\\u4e00'..'\\u9fff') continue
+                    addCandidate(
+                        CandidateItem(
+                            text = firstChar.toString(),
+                            matchedInput = raw,
+                            fixHint = "首字母",
+                            score = 1.05f + expandedIndex++ * 0.0005f,
+                        ),
+                    )
+                }
+            }
+            if (importedLexicon.size > 0) {
+                importedLexicon.entries.forEach { entry ->
+                    if (!entry.pinyin.startsWith(initial)) return@forEach
+                    val firstChar = entry.word.firstOrNull() ?: return@forEach
+                    if (firstChar in '\\u4e00'..'\\u9fff') {
+                        addCandidate(
+                            CandidateItem(
+                                text = firstChar.toString(),
+                                matchedInput = raw,
+                                fixHint = "首字母词库",
+                                score = 1.20f,
+                            ),
+                        )
+                    }
+                }
             }
         }
 
@@ -242,7 +280,7 @@ object SmartTypingEngine {
                     )
                 }
             }
-            return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = true, maxResults = maxResults)
+            return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = true, maxResults = if (isSingleInitialLookup) maxOf(maxResults, 120) else maxResults)
         }
 
         val dp = computeDpPaths(raw, importedLexicon)
