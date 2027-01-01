@@ -34,6 +34,7 @@ import com.example.data.ImportedLexiconStore
 import com.example.data.PrefsManager
 import com.example.data.WordFrequencyStore
 import com.example.engine.CandidateItem
+import com.example.engine.KeySwipeSymbols
 import com.example.engine.SmartTypingEngine
 import com.example.engine.TypingPreferences
 import kotlinx.coroutines.CancellationException
