@@ -554,10 +554,8 @@ class SmartTypingEngineTest {
 
     @Test
     fun plainWordListImportBuildsInitialsFromResolvedPhrasePinyin() {
-        val parsed = com.example.engine.RimeDictParser.parse(
-            "重庆\\n银行\\n旅行\\n厦门\\n",
-            sourceTag = "test",
-        )
+        val rawWords = listOf("重庆", "银行", "旅行", "厦门").joinToString("\n")
+        val parsed = com.example.engine.RimeDictParser.parse(rawWords, sourceTag = "test")
         val byWord = parsed.associateBy { it.word }
         assertEquals("chongqing", byWord["重庆"]?.pinyin)
         assertEquals("cq", byWord["重庆"]?.initials)
