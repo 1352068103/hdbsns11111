@@ -15,7 +15,8 @@
 
 - 工作分支：`keyboard-rebuild`
 - 草稿 PR：[#1 重建系统输入法键盘：复用应用内 Compose 键盘](https://github.com/1352068103/hdbsns11111/pull/1)
-- 本文写入时已知最新提交：`a9002a6c6a6f5981f48785cd7104eb204c2b0675`
+- 当前代码提交：`683138e916061333a2ba0083891a329ad683d23e`（Compose 状态刷新改造）
+- 上一个已完整通过 CI 的提交：`7d1be8a14af233ccf810ad44fa6ed00a9fe4d4e9`
 - 不要未经验证直接合并到 `main`。
 
 ## 已完成的第一阶段改造（尚待验证）
@@ -35,32 +36,31 @@
 
 另增加了 `publishComposeKeyboardState()`，并调整 `updateCandidates()`：Compose 模式下旧的 `candidatesRow` 可能为空，因此需要在旧 View 早退之前先发布 Compose 状态，否则候选栏不会刷新。
 
-**注意：第一阶段改造当时尚未确认编译通过，也没有确认真机行为。不能把“已接入”误写成“已完成”。**
+另外，`refreshKeyboardColorsAndKeys()` 已改为只调用 `publishComposeKeyboardState()`，不再尝试刷新旧 View 树。这样旧输入逻辑中仍调用该方法的入口会把状态推送给 Compose 键盘，避免切换 Emoji/剪贴板/布局后 UI 不更新。
 
-## CI 状态（需要重新检查）
+**注意：尚未真机验证，不能把 CI 通过等同于输入法全部功能已验证。**
 
-写入本文时，第一阶段提交对应 GitHub Actions：
+## CI 状态（每次接手都要重新检查）
 
-- Run ID：`53170662792`
-- Run 页面：https://github.com/1352068103/hdbsns11111/actions/runs/53170662792
-- 对应 SHA：`a9002a6c6a6f5981f48785cd7104eb204c2b0675`
-- 上次观察时状态：`in_progress`，正在 Android SDK setup 阶段。
-
-该 run 后来完成但失败：`Run unit tests` 中的 `:app:compileDebugKotlin` 因 `androidx.compose.ui.platform.setContent` 导入解析到不可访问的内部 API 而失败。已删除 `ZhiJianInputMethodService.kt` 中的 `import androidx.compose.ui.platform.setContent`，因为 `ComposeView` 本身提供 `setContent {}` 成员调用。修复提交：`03a0d3826517c93fc8eebe11b6d9c5aacd342086`。截至本次记录，尚未查到该修复提交对应的 Actions run，必须继续检查分支/PR 的最新 Actions 状态。不能引用旧 run #57（旧 main 版本成功）来证明重构成功。旧 run #58/#59 已被更新提交取消，也不能当作最终结果。
+- Run #64：`53173076714`，对应 SHA `7d1be8a14af233ccf810ad44fa6ed00a9fe4d4e9`，已成功。
+- Run #64 的 unit tests、Android lint、Release APK 构建、APK artifact 上传全部成功。
+- 已确认 artifact：`app-release.apk`，artifact ID `18414817066`，未过期。
+- 最新代码提交 `683138e916061333a2ba0083891a329ad683d23e` 触发 Run #65：`53178750550`。
+- 最近一次检查 Run #65 仍在执行，处于 Android SDK setup 阶段；必须继续检查最终结果，不能沿用 Run #64 的成功结论替代最新提交的验证。
 
 ## 下一步执行顺序
 
 1. 检查分支最新 SHA、PR #1 状态和最新 Actions run。
 2. 若 CI 失败，打开失败 job 的日志，按实际编译错误修复，不要猜 API。
 3. 若 CI 通过，确认 unit tests、lint、Release APK 构建和 artifact 上传均成功。
-4. 构建通过后，检查 Compose 键盘回调是否真的工作，尤其是候选更新、候选点击/长按、退格、符号、剪贴板、光标和 Emoji。
+4. 检查 Compose 键盘回调是否真的工作，尤其是候选更新、候选点击/长按、退格、符号、剪贴板、光标和 Emoji。
 5. 再逐步清理旧原生键盘 UI 构建代码和字段，避免误删仍承担输入逻辑的底层服务代码。
 6. 检查 IME window 的底部 inset，解决多余横杠/空白；不要粗暴隐藏 Android 系统手势导航区域。
 7. 最后再做真机安装验证，确认系统输入法启用后能正常输入、候选显示、切换布局和删除。
 
 ## 重点待检查的旧代码
 
-旧原生 UI 构建函数当时仍留在 `ZhiJianInputMethodService.kt`，属于过渡遗留：
+旧原生 UI 构建函数仍留在 `ZhiJianInputMethodService.kt`，属于过渡遗留。`refreshKeyboardColorsAndKeys()` 已经改成 Compose 状态发布入口；下一步应确认下列 View builder 都没有外部调用后，再分块删除：
 
 - `refreshKeyboardColorsAndKeys()`
 - `buildNumpadGrid()`
