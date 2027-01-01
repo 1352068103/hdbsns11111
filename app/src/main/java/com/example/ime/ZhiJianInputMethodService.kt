@@ -1992,7 +1992,7 @@ class ZhiJianInputMethodService : InputMethodService() {
             .setTitle("选择候选字")
             .setItems(labels) { _, which ->
                 items.getOrNull(which)?.let { candidate ->
-                    performHaptic(window?.decorView ?: return@setItems)
+                    candidatesMoreView?.let { performHaptic(it) }
                     commitCandidate(candidate)
                 }
             }
