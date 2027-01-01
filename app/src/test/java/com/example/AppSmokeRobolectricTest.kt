@@ -716,8 +716,8 @@ class AppSmokeRobolectricTest {
 
         // Each instance starts with its own snapshot. The second writer must reload
         // the shared file before merging, otherwise it would erase the first write.
-        assertEquals(1, storeA.importRawText("甲词\\t jia ci\\t900", "并发来源A"))
-        assertEquals(1, storeB.importRawText("乙词\\t yi ci\\t800", "并发来源B"))
+        assertEquals(1, storeA.importRawText("甲词\tjia ci\t900", "并发来源A"))
+        assertEquals(1, storeB.importRawText("乙词\tyi ci\t800", "并发来源B"))
 
         var fresh = com.example.data.ImportedLexiconStore(app)
         assertTrue(fresh.getSnapshot().entries.any { it.word == "甲词" })
@@ -725,7 +725,7 @@ class AppSmokeRobolectricTest {
 
         // Deletion must also operate on the latest disk snapshot, not a stale instance.
         storeA.removeEntry("jia ci", "甲词")
-        assertEquals(1, storeB.importRawText("丙词\\t bing ci\\t700", "并发来源C"))
+        assertEquals(1, storeB.importRawText("丙词\tbing ci\t700", "并发来源C"))
 
         fresh = com.example.data.ImportedLexiconStore(app)
         assertFalse(fresh.getSnapshot().entries.any { it.word == "甲词" })
