@@ -26,6 +26,8 @@ data class TypingPreferences(
     val keyPopup: Boolean = true,
     val showNumberRow: Boolean = false,
     val keyHeightScale: Float = 1.0f, // 0.85f..1.30f (base 50dp, letter 53dp)
+    val keyWidthScale: Float = 1.12f, // 0.90f..1.30f; redistributes row width toward typing keys
+    val keySpacingScale: Float = 1.0f, // 0.60f..1.60f
 )
 
 /**
