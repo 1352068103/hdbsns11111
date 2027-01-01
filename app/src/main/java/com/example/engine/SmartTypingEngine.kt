@@ -658,7 +658,7 @@ object SmartTypingEngine {
         // Offer raw Latin buffer as final choice
         addCandidate(CandidateItem(text = rawBuffer, matchedInput = rawBuffer, score = 99f))
 
-        return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = false, maxResults = if (isSingleInitialLookup) maxOf(maxResults, 240) else maxResults)
+        return finalizeChineseCandidates(rawBuffer, results, wordFrequencies, isT9 = false, maxResults = if (isSingleInitialLookup || raw.contains('\'')) maxOf(maxResults, 240) else maxResults)
     }
 
     private fun primaryFrequencyKey(rawBuffer: String): String {
