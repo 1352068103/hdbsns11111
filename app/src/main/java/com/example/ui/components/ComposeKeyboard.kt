@@ -182,7 +182,7 @@ fun TactileComposeKeyboard(
                     ) {
                         candidates.forEach { item ->
                             Text(
-                                text = if (item.isAutoFixed && !item.fixHint.isNullOrBlank()) "\u0024{item.text}·改" else item.text,
+                                text = if (item.isAutoFixed && !item.fixHint.isNullOrBlank()) item.text + "·改" else item.text,
                                 style = MaterialTheme.typography.bodyLarge,
                                 modifier = Modifier
                                     .fillMaxWidth()
