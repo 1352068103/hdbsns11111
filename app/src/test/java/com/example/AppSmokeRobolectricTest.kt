@@ -335,9 +335,15 @@ class AppSmokeRobolectricTest {
     }
 
     @Test
-    fun numpadNineGridOpensFrom123AndTogglesMoreSymbols() {
+    fun symbolPickerOpensDirectlyAndNumpadRemainsAccessible() {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("key_symbols").performClick()
+        composeRule.waitForIdle()
+        // 123 now opens the full categorized symbol picker directly.
+        composeRule.onNodeWithTag("key_back_to_numpad").assertExists()
+        composeRule.onNodeWithTag("numpad_grid").assertDoesNotExist()
+        // The secondary 123 key still opens the numeric keypad.
+        composeRule.onNodeWithTag("key_back_to_numpad").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("numpad_grid").assertExists()
         composeRule.onNodeWithTag("key_num_1").performClick()
@@ -346,9 +352,6 @@ class AppSmokeRobolectricTest {
         composeRule.onNodeWithTag("key_more_symbols").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("key_back_to_numpad").assertExists()
-        composeRule.onNodeWithTag("key_back_to_numpad").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("numpad_grid").assertExists()
         composeRule.onNodeWithTag("key_symbols").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("numpad_grid").assertDoesNotExist()
