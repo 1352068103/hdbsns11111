@@ -1094,7 +1094,7 @@ class ZhiJianInputMethodService : InputMethodService() {
             .split(Regex("\\s+"))
             .filter { it.isNotBlank() }
             .distinct()
-        val columns = 8
+        val columns = 10
         symbols.chunked(columns).forEach { chunk ->
             val rowView = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
