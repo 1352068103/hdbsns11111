@@ -301,12 +301,8 @@ object RimeDictParser {
     }
 
     fun inferInitialsForChinese(text: String): String {
-        val sb = StringBuilder()
-        for (ch in text) {
-            val py = charToPrimaryPinyin[ch] ?: continue
-            sb.append(py[0])
-        }
-        return sb.toString()
+        val inferredPinyin = inferPinyinForChinese(text)
+        return if (inferredPinyin.isEmpty()) "" else extractInitials(inferredPinyin)
     }
 
     fun extractInitials(compactPinyin: String): String {
