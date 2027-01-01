@@ -464,5 +464,13 @@ class SmartTypingEngineTest {
         assertTrue(SmartTypingEngine.getEmailDomainCandidates("alice@ ").isEmpty())
         assertTrue(SmartTypingEngine.getEmailDomainCandidates("hello").isEmpty())
     }
+
+    @Test
+    fun zeroInitialVowelsProduceChineseCandidatesOnSingleKeyInput() {
+        for ((key, expected) in listOf("a" to "啊", "e" to "额", "o" to "哦")) {
+            val candidates = SmartTypingEngine.getChineseCandidates(key, emptyMap(), prefs)
+            assertTrue("Expected $expected for '$key'", candidates.any { it.text == expected })
+        }
+    }
 }
 
