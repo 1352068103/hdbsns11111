@@ -144,6 +144,7 @@ class WordFrequencyStore(context: Context) {
         if (normalizedKeys.isEmpty()) return
 
         synchronized(lock) {
+            refreshLatestLocked()
             val nextSeq = maxOf(System.currentTimeMillis(), monotonicSeq + 1L)
             monotonicSeq = nextSeq
             val mutable = _table.value.mapValues { (_, inner) -> inner.toMutableMap() }.toMutableMap()
@@ -176,6 +177,7 @@ class WordFrequencyStore(context: Context) {
         if (normalizedKeys.isEmpty()) return
 
         synchronized(lock) {
+            refreshLatestLocked()
             val nextSeq = maxOf(System.currentTimeMillis(), monotonicSeq + 1L)
             monotonicSeq = nextSeq
             val mutable = _table.value.mapValues { (_, inner) -> inner.toMutableMap() }.toMutableMap()
