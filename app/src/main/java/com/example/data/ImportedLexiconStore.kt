@@ -193,23 +193,16 @@ class ImportedLexiconStore(context: Context) {
     fun clearAll() {
         synchronized(lock) {
             reloadFromDiskLocked()
-            if (lexFile.exists()) lexFile.delete()
-            File(lexFile.parentFile, "$FILE_NAME.tmp").delete()
-            File(lexFile.parentFile, "$FILE_NAME.bak").delete()
-            val nextRev = metaPrefs.getLong(KEY_REVISION, 0L) + 1L
-            loadedRevision = nextRev
-            metaPrefs.edit()
-                .putLong(KEY_REVISION, nextRev)
-                .putStringSet(KEY_PACKS, emptySet())
-                .putLong(KEY_RIME_SYNC_AT, 0L)
-                .putStringSet(KEY_RIME_TABLES, emptySet())
-                .putString(KEY_RIME_MIRROR, "")
-                .putInt(KEY_RIME_COUNT, 0)
-                .putBoolean(KEY_SEEDED, true)
-                .apply()
+            writeEntriesLocked(emptyList()) { editor ->
+                editor.putStringSet(KEY_PACKS, emptySet())
+                    .putLong(KEY_RIME_SYNC_AT, 0L)
+                    .putStringSet(KEY_RIME_TABLES, emptySet())
+                    .putString(KEY_RIME_MIRROR, "")
+                    .putInt(KEY_RIME_COUNT, 0)
+                    .putBoolean(KEY_SEEDED, true)
+            }
             _installedPacks.value = emptySet()
             _rimeIceMeta.value = RimeIceSyncMeta()
-            _index.value = ImportedLexiconIndex.EMPTY
         }
     }
 

@@ -743,6 +743,35 @@ class AppSmokeRobolectricTest {
     }
 
     @Test
+    fun importedLexiconClearAllCommitsEmptyEntriesAndMetadataAcrossInstances() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val writer = com.example.data.ImportedLexiconStore(app)
+        val pack = com.example.data.ImportedLexiconStore.starterPacks.first { it.id == "novel_xianxia" }
+        writer.installStarterPack(pack)
+
+        val syncedEntries = com.example.engine.RimeDictParser.parse(
+            "清空前词条\\tqing kong qian ci tiao\\t7777",
+            com.example.data.RimeIceTable.BASE.sourceTag,
+        )
+        writer.applyRimeIceSync(
+            syncedEntries,
+            com.example.data.RimeIceSyncSummary(
+                totalImportedEntries = syncedEntries.size,
+                syncedTables = listOf(com.example.data.RimeIceTable.BASE),
+                usedMirror = "clear-all-test",
+                syncedAtMillis = 1767200000000L,
+            ),
+        )
+
+        writer.clearAll()
+
+        val verifier = com.example.data.ImportedLexiconStore(app)
+        assertTrue(verifier.getSnapshot().entries.isEmpty())
+        assertTrue(verifier.installedPacks.value.isEmpty())
+        assertEquals(com.example.data.RimeIceSyncMeta(), verifier.rimeIceMeta.value)
+    }
+
+    @Test
     fun importedLexiconRecoversBackupAfterInterruptedReplacement() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val lexFile = java.io.File(app.filesDir, "zhijian_imported_lexicon.tsv")
