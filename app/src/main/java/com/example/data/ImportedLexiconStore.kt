@@ -362,21 +362,21 @@ class ImportedLexiconStore(context: Context) {
                     }
                     map.values.sortedByDescending { it.weight }.take(MAX_STORED_ENTRIES)
                 }
-                metaPrefs.edit()
-                    .putBoolean(KEY_SEEDED, true)
-                    .putStringSet(KEY_PACKS, metaPrefs.getStringSet(KEY_PACKS, emptySet()).orEmpty() + "rime_ice_base")
-                    .apply()
-                _installedPacks.value = metaPrefs.getStringSet(KEY_PACKS, emptySet()).orEmpty().toSet()
-                writeEntriesLocked(merged)
+                val nextPacks = metaPrefs.getStringSet(KEY_PACKS, emptySet()).orEmpty() + "rime_ice_base"
+                writeEntriesLocked(merged) { editor ->
+                    editor.putBoolean(KEY_SEEDED, true)
+                        .putStringSet(KEY_PACKS, nextPacks)
+                }
+                _installedPacks.value = nextPacks
             } else {
                 val defaultPack = starterPacks.first()
                 val parsed = RimeDictParser.parse(defaultPack.rawYaml, sourceTag = defaultPack.sourceTag)
-                metaPrefs.edit()
-                    .putBoolean(KEY_SEEDED, true)
-                    .putStringSet(KEY_PACKS, setOf(defaultPack.id))
-                    .apply()
-                _installedPacks.value = setOf(defaultPack.id)
-                writeEntriesLocked(parsed)
+                val nextPacks = setOf(defaultPack.id)
+                writeEntriesLocked(parsed) { editor ->
+                    editor.putBoolean(KEY_SEEDED, true)
+                        .putStringSet(KEY_PACKS, nextPacks)
+                }
+                _installedPacks.value = nextPacks
             }
         }
     }
