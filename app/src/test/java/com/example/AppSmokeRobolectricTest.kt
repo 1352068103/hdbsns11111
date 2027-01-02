@@ -710,6 +710,39 @@ class AppSmokeRobolectricTest {
     }
 
     @Test
+    fun importedLexiconMetadataCommitsWithEntriesAcrossStoreInstances() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val storeA = com.example.data.ImportedLexiconStore(app)
+        val storeB = com.example.data.ImportedLexiconStore(app)
+        val pack = com.example.data.ImportedLexiconStore.starterPacks.first { it.id == "novel_xianxia" }
+
+        storeA.installStarterPack(pack)
+        val afterInstall = com.example.data.ImportedLexiconStore(app)
+        assertTrue(pack.id in afterInstall.installedPacks.value)
+        assertTrue(afterInstall.getSnapshot().entries.any { it.word == "萧炎" })
+
+        storeB.removeSourceTag(pack.sourceTag, pack.id)
+        val afterRemove = com.example.data.ImportedLexiconStore(app)
+        assertFalse(pack.id in afterRemove.installedPacks.value)
+        assertFalse(afterRemove.getSnapshot().entries.any { it.word == "萧炎" })
+
+        val syncedEntries = com.example.engine.RimeDictParser.parse(
+            "事务词条\tshi wu ci tiao\t7777",
+            com.example.data.RimeIceTable.BASE.sourceTag,
+        )
+        val summary = com.example.data.RimeIceSyncSummary(
+            totalImportedEntries = syncedEntries.size,
+            syncedTables = listOf(com.example.data.RimeIceTable.BASE),
+            usedMirror = "transaction-test",
+            syncedAtMillis = 1767200000000L,
+        )
+        storeA.applyRimeIceSync(syncedEntries, summary)
+        val afterSync = com.example.data.ImportedLexiconStore(app)
+        assertEquals("transaction-test", afterSync.rimeIceMeta.value.lastMirror)
+        assertTrue(afterSync.getSnapshot().entries.any { it.word == "事务词条" })
+    }
+
+    @Test
     fun importedLexiconRecoversBackupAfterInterruptedReplacement() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val lexFile = java.io.File(app.filesDir, "zhijian_imported_lexicon.tsv")

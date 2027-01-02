@@ -145,14 +145,13 @@ class ImportedLexiconStore(context: Context) {
                 lastMirror = summary.usedMirror,
                 lastEntryCount = entries.size,
             )
-            metaPrefs.edit()
-                .putLong(KEY_RIME_SYNC_AT, meta.lastSyncedAt)
-                .putStringSet(KEY_RIME_TABLES, meta.syncedTableIds)
-                .putString(KEY_RIME_MIRROR, meta.lastMirror)
-                .putInt(KEY_RIME_COUNT, meta.lastEntryCount)
-                .apply()
+            writeEntriesLocked(merged) { editor ->
+                editor.putLong(KEY_RIME_SYNC_AT, meta.lastSyncedAt)
+                    .putStringSet(KEY_RIME_TABLES, meta.syncedTableIds)
+                    .putString(KEY_RIME_MIRROR, meta.lastMirror)
+                    .putInt(KEY_RIME_COUNT, meta.lastEntryCount)
+            }
             _rimeIceMeta.value = meta
-            writeEntriesLocked(merged)
         }
         return entries.size
     }
@@ -163,9 +162,10 @@ class ImportedLexiconStore(context: Context) {
         synchronized(lock) {
             reloadFromDiskLocked()
             val nextPacks = _installedPacks.value + pack.id
-            metaPrefs.edit().putStringSet(KEY_PACKS, nextPacks).apply()
+            mergeEntriesLocked(parsed) { editor ->
+                editor.putStringSet(KEY_PACKS, nextPacks)
+            }
             _installedPacks.value = nextPacks
-            mergeEntriesLocked(parsed)
         }
         return parsed.size
     }
@@ -174,12 +174,11 @@ class ImportedLexiconStore(context: Context) {
         synchronized(lock) {
             reloadFromDiskLocked()
             val remaining = _index.value.entries.filterNot { it.sourceTag == sourceTag }
-            if (packId != null) {
-                val nextPacks = _installedPacks.value - packId
-                metaPrefs.edit().putStringSet(KEY_PACKS, nextPacks).apply()
-                _installedPacks.value = nextPacks
+            val nextPacks = packId?.let { _installedPacks.value - it }
+            writeEntriesLocked(remaining) { editor ->
+                if (nextPacks != null) editor.putStringSet(KEY_PACKS, nextPacks)
             }
-            writeEntriesLocked(remaining)
+            if (nextPacks != null) _installedPacks.value = nextPacks
         }
     }
 
@@ -225,7 +224,10 @@ class ImportedLexiconStore(context: Context) {
     }
 
     /** Must be called while holding the process-wide lock. */
-    private fun mergeEntriesLocked(incoming: List<ImportedLexEntry>) {
+    private fun mergeEntriesLocked(
+        incoming: List<ImportedLexEntry>,
+        updateMetadata: (SharedPreferences.Editor) -> Unit = {},
+    ) {
         val map = LinkedHashMap<String, ImportedLexEntry>(_index.value.size + incoming.size)
         for (e in _index.value.entries) {
             map["${e.pinyin}\u0000${e.word}"] = e
@@ -238,7 +240,7 @@ class ImportedLexiconStore(context: Context) {
         val merged = map.values
             .sortedByDescending { it.weight }
             .take(MAX_STORED_ENTRIES)
-        writeEntriesLocked(merged)
+        writeEntriesLocked(merged, updateMetadata)
     }
 
     /**
@@ -260,7 +262,10 @@ class ImportedLexiconStore(context: Context) {
         }
     }
 
-    private fun writeEntriesLocked(entries: List<ImportedLexEntry>) {
+    private fun writeEntriesLocked(
+        entries: List<ImportedLexEntry>,
+        updateMetadata: (SharedPreferences.Editor) -> Unit = {},
+    ) {
         recoverLexiconFilesLocked()
         val tmpFile = File(lexFile.parentFile, "$FILE_NAME.tmp")
         val backupFile = File(lexFile.parentFile, "$FILE_NAME.bak")
@@ -304,7 +309,10 @@ class ImportedLexiconStore(context: Context) {
 
         val nextRev = metaPrefs.getLong(KEY_REVISION, 0L) + 1L
         loadedRevision = nextRev
-        metaPrefs.edit().putLong(KEY_REVISION, nextRev).apply()
+        metaPrefs.edit().apply {
+            updateMetadata(this)
+            putLong(KEY_REVISION, nextRev)
+        }.apply()
         _index.value = ImportedLexiconIndex.fromEntries(entries)
     }
 
@@ -354,21 +362,21 @@ class ImportedLexiconStore(context: Context) {
                     }
                     map.values.sortedByDescending { it.weight }.take(MAX_STORED_ENTRIES)
                 }
-                metaPrefs.edit()
-                    .putBoolean(KEY_SEEDED, true)
-                    .putStringSet(KEY_PACKS, metaPrefs.getStringSet(KEY_PACKS, emptySet()).orEmpty() + "rime_ice_base")
-                    .apply()
-                _installedPacks.value = metaPrefs.getStringSet(KEY_PACKS, emptySet()).orEmpty().toSet()
-                writeEntriesLocked(merged)
+                val nextPacks = metaPrefs.getStringSet(KEY_PACKS, emptySet()).orEmpty() + "rime_ice_base"
+                writeEntriesLocked(merged) { editor ->
+                    editor.putBoolean(KEY_SEEDED, true)
+                        .putStringSet(KEY_PACKS, nextPacks)
+                }
+                _installedPacks.value = nextPacks
             } else {
                 val defaultPack = starterPacks.first()
                 val parsed = RimeDictParser.parse(defaultPack.rawYaml, sourceTag = defaultPack.sourceTag)
-                metaPrefs.edit()
-                    .putBoolean(KEY_SEEDED, true)
-                    .putStringSet(KEY_PACKS, setOf(defaultPack.id))
-                    .apply()
-                _installedPacks.value = setOf(defaultPack.id)
-                writeEntriesLocked(parsed)
+                val nextPacks = setOf(defaultPack.id)
+                writeEntriesLocked(parsed) { editor ->
+                    editor.putBoolean(KEY_SEEDED, true)
+                        .putStringSet(KEY_PACKS, nextPacks)
+                }
+                _installedPacks.value = nextPacks
             }
         }
     }
