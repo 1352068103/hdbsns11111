@@ -15,6 +15,7 @@ import com.example.data.PrefsManager
 import com.example.data.WordFrequencyStore
 import com.example.engine.WordFreqEntry
 import com.example.ime.ZhiJianInputMethodService
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -706,6 +707,37 @@ class AppSmokeRobolectricTest {
         composeRule.onNodeWithTag("emoji_back_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("key_q").assertExists()
+    }
+
+    @Test
+    fun importedLexiconRecoversBackupAfterInterruptedReplacement() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val lexFile = java.io.File(app.filesDir, "zhijian_imported_lexicon.tsv")
+        val backupFile = java.io.File(app.filesDir, "zhijian_imported_lexicon.tsv.bak")
+        val tmpFile = java.io.File(app.filesDir, "zhijian_imported_lexicon.tsv.tmp")
+        val prefs = app.getSharedPreferences("zhijian_imported_meta", android.content.Context.MODE_PRIVATE)
+        val wasSeeded = prefs.getBoolean("seeded_v2_bundled", false)
+        val originalBytes = if (lexFile.exists()) lexFile.readBytes() else null
+        val expectedBytes = originalBytes ?: "恢复词\thui fu ci\thf c\t483\t700\t恢复测试\n".toByteArray(Charsets.UTF_8)
+
+        try {
+            backupFile.writeBytes(expectedBytes)
+            lexFile.delete()
+            tmpFile.writeText("不完整的临时文件", Charsets.UTF_8)
+            prefs.edit().putBoolean("seeded_v2_bundled", true).commit()
+
+            com.example.data.ImportedLexiconStore(app)
+
+            assertTrue("Expected the previous lexicon to be restored", lexFile.exists())
+            assertArrayEquals(expectedBytes, lexFile.readBytes())
+            assertFalse("Recovered backup should be consumed", backupFile.exists())
+            assertFalse("Abandoned temporary file should be removed", tmpFile.exists())
+        } finally {
+            if (originalBytes != null) lexFile.writeBytes(originalBytes) else lexFile.delete()
+            backupFile.delete()
+            tmpFile.delete()
+            prefs.edit().putBoolean("seeded_v2_bundled", wasSeeded).commit()
+        }
     }
 
     @Test

@@ -12,6 +12,7 @@ import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.zip.GZIPInputStream
@@ -81,6 +82,7 @@ class ImportedLexiconStore(context: Context) {
 
     /** Must be called while holding the process-wide lock. */
     private fun reloadFromDiskLocked() {
+        recoverLexiconFilesLocked()
         loadedRevision = metaPrefs.getLong(KEY_REVISION, 0L)
         _installedPacks.value = metaPrefs.getStringSet(KEY_PACKS, emptySet()).orEmpty().toSet()
         _rimeIceMeta.value = readRimeIceMetaLocked()
@@ -193,6 +195,8 @@ class ImportedLexiconStore(context: Context) {
         synchronized(lock) {
             reloadFromDiskLocked()
             if (lexFile.exists()) lexFile.delete()
+            File(lexFile.parentFile, "$FILE_NAME.tmp").delete()
+            File(lexFile.parentFile, "$FILE_NAME.bak").delete()
             val nextRev = metaPrefs.getLong(KEY_REVISION, 0L) + 1L
             loadedRevision = nextRev
             metaPrefs.edit()
@@ -237,9 +241,32 @@ class ImportedLexiconStore(context: Context) {
         writeEntriesLocked(merged)
     }
 
-    private fun writeEntriesLocked(entries: List<ImportedLexEntry>) {
+    /**
+     * Recover an interrupted replacement before reading or writing the lexicon.
+     * A backup is authoritative only when the primary file is absent. If the
+     * primary exists, the replacement completed and the backup is stale.
+     */
+    private fun recoverLexiconFilesLocked() {
+        val backupFile = File(lexFile.parentFile, "$FILE_NAME.bak")
         val tmpFile = File(lexFile.parentFile, "$FILE_NAME.tmp")
-        BufferedWriter(OutputStreamWriter(FileOutputStream(tmpFile), Charsets.UTF_8), 32 * 1024).use { writer ->
+        if (!lexFile.exists() && backupFile.exists() && !backupFile.renameTo(lexFile)) {
+            throw IOException("Unable to restore imported lexicon backup")
+        }
+        if (lexFile.exists() && backupFile.exists() && !backupFile.delete()) {
+            Log.w(TAG, "Unable to remove stale imported lexicon backup")
+        }
+        if (tmpFile.exists() && !tmpFile.delete()) {
+            Log.w(TAG, "Unable to remove stale imported lexicon temporary file")
+        }
+    }
+
+    private fun writeEntriesLocked(entries: List<ImportedLexEntry>) {
+        recoverLexiconFilesLocked()
+        val tmpFile = File(lexFile.parentFile, "$FILE_NAME.tmp")
+        val backupFile = File(lexFile.parentFile, "$FILE_NAME.bak")
+
+        FileOutputStream(tmpFile).use { output ->
+            val writer = BufferedWriter(OutputStreamWriter(output, Charsets.UTF_8), 32 * 1024)
             for (e in entries) {
                 val cleanWord = e.word.replace("\t", " ").replace("\n", "")
                 val cleanSrc = e.sourceTag.replace("\t", " ").replace("\n", "")
@@ -256,12 +283,25 @@ class ImportedLexiconStore(context: Context) {
                 writer.write(cleanSrc)
                 writer.write("\n")
             }
+            writer.flush()
+            output.fd.sync()
         }
-        if (lexFile.exists()) lexFile.delete()
-        if (!tmpFile.renameTo(lexFile)) {
-            tmpFile.copyTo(lexFile, overwrite = true)
+
+        val hadPreviousFile = lexFile.exists()
+        if (hadPreviousFile && !lexFile.renameTo(backupFile)) {
             tmpFile.delete()
+            throw IOException("Unable to preserve previous imported lexicon")
         }
+        if (!tmpFile.renameTo(lexFile)) {
+            if (hadPreviousFile && backupFile.exists() && !backupFile.renameTo(lexFile)) {
+                throw IOException("Lexicon replacement failed and backup restoration failed")
+            }
+            throw IOException("Unable to install new imported lexicon")
+        }
+        if (backupFile.exists() && !backupFile.delete()) {
+            Log.w(TAG, "Unable to remove replaced imported lexicon backup")
+        }
+
         val nextRev = metaPrefs.getLong(KEY_REVISION, 0L) + 1L
         loadedRevision = nextRev
         metaPrefs.edit().putLong(KEY_REVISION, nextRev).apply()
@@ -292,6 +332,7 @@ class ImportedLexiconStore(context: Context) {
         if (metaPrefs.getBoolean(KEY_SEEDED, false)) return
         synchronized(lock) {
             if (metaPrefs.getBoolean(KEY_SEEDED, false)) return
+            recoverLexiconFilesLocked()
             val existingEntries = if (lexFile.exists()) {
                 parseTsvFile(lexFile).entries.filterNot { it.sourceTag == "雾凇底座" }
             } else {
