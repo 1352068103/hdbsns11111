@@ -727,7 +727,7 @@ class AppSmokeRobolectricTest {
         assertFalse(afterRemove.getSnapshot().entries.any { it.word == "萧炎" })
 
         val syncedEntries = com.example.engine.RimeDictParser.parse(
-            "事务词条\\tshi wu ci tiao\\t7777",
+            "事务词条\tshi wu ci tiao\t7777",
             com.example.data.RimeIceTable.BASE.sourceTag,
         )
         val summary = com.example.data.RimeIceSyncSummary(
